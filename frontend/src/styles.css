@@ -1583,8 +1583,8 @@ a.entry-title:hover {
 }
 .board {
   display: grid;
-  grid-template-columns: repeat(6, minmax(216px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(5, minmax(172px, 1fr)) minmax(136px, 0.78fr);
+  gap: 10px;
   overflow-x: auto;
   padding-bottom: 10px;
   align-items: start;
@@ -1592,13 +1592,26 @@ a.entry-title:hover {
 .board-col {
   background: var(--surface-2);
   border: 1px solid var(--border);
+  border-top: 2px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 10px;
+  padding: 9px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
   min-height: 180px;
   transition: border-color 120ms ease, background-color 120ms ease;
+}
+.board-col[data-stage="applied"] {
+  border-top-color: var(--info);
+}
+.board-col[data-stage="screening"] {
+  border-top-color: color-mix(in srgb, var(--info) 55%, var(--accent));
+}
+.board-col[data-stage="interviewing"] {
+  border-top-color: var(--accent);
+}
+.board-col[data-stage="offer"] {
+  border-top-color: var(--ok);
 }
 .board-col.is-over {
   border-color: var(--accent);
@@ -1707,6 +1720,15 @@ a.entry-title:hover {
 .board-card .move-menu {
   width: 100%;
   margin-top: 0;
+  background: transparent;
+  border-color: transparent;
+  padding-left: 2px;
+}
+.board-card:hover .move-menu,
+.board-card:focus-within .move-menu {
+  background: var(--surface-2);
+  border-color: var(--border);
+  padding-left: 8px;
 }
 .due {
   color: var(--text-muted);
@@ -1729,14 +1751,24 @@ a.entry-title:hover {
 .data-table th,
 .data-table td {
   text-align: left;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+.data-table tbody tr {
+  transition: background-color 100ms ease;
+}
+.data-table tbody tr:hover {
+  background: var(--surface-2);
 }
 .data-table thead th {
-  font-size: 0.8rem;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-size: 0.78rem;
   color: var(--text-muted);
-  font-weight: 600;
+  font-weight: 620;
   white-space: nowrap;
   background: var(--surface-2);
 }
@@ -2063,6 +2095,7 @@ a.entry-title:hover {
 }
 .posting.is-selected {
   border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
 }
 .posting-filtered {
@@ -2370,14 +2403,31 @@ a.entry-title:hover {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  padding: 16px;
+  min-height: min(680px, calc(100vh - 220px));
+  max-height: calc(100vh - 180px);
+  padding: 18px 20px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.chat-panel.is-drop-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .chat-panel h2 {
   margin: 0;
   font-size: 1.05rem;
+}
+.chat-messages {
+  list-style: none;
+  margin: 0;
+  padding: 4px 2px;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .suggestions-grid {
   display: grid;
@@ -2396,14 +2446,6 @@ a.entry-title:hover {
 }
 .suggestion:hover {
   border-color: var(--accent);
-}
-.chat-messages {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 .chat-bubble {
   max-width: 85%;

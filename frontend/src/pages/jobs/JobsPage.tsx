@@ -97,14 +97,28 @@ function PostingsView({ view }: { view: View }) {
   const toast = useToast();
   const [importing, setImporting] = useState(false);
   const [q, setQ] = useState("");
+  const [sortBy, setSortBy] = useState<"fit" | "newest" | "pay">("fit");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const items = postings.data?.items ?? [];
   const counts = postings.data?.counts;
   const needle = q.trim().toLowerCase();
-  const shown = needle
+  const filtered = needle
     ? items.filter((p) => `${p.title} ${p.company} ${p.location}`.toLowerCase().includes(needle))
     : items;
+  const shown =
+    sortBy === "fit"
+      ? filtered
+      : [...filtered].sort((a, b) => {
+          if (sortBy === "newest") {
+            return (b.posted_at ?? b.first_seen_at).localeCompare(a.posted_at ?? a.first_seen_at);
+          }
+          const annual = (p: Posting) => {
+            const raw = p.pay_max_cents ?? p.pay_min_cents ?? 0;
+            return p.pay_period === "hour" ? raw * 2080 : raw;
+          };
+          return annual(b) - annual(a);
+        });
 
   const activeId = shown.some((p) => p.id === selectedId) ? selectedId : (shown[0]?.id ?? null);
   const activePosting = shown.find((p) => p.id === activeId) ?? null;
@@ -160,15 +174,31 @@ function PostingsView({ view }: { view: View }) {
       <div className="row-between tab-toolbar">
         <div className="row" style={{ flex: 1, minWidth: 220 }}>
           {items.length > 0 ? (
-            <input
-              type="search"
-              className="jobs-search"
-              style={{ maxWidth: 340 }}
-              aria-label="Search these jobs"
-              placeholder={`Filter ${items.length} posting${items.length === 1 ? "" : "s"} by title, company, or location...`}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
+            <>
+              <input
+                type="search"
+                className="jobs-search"
+                style={{ maxWidth: 320 }}
+                aria-label="Search these jobs"
+                placeholder={`Filter ${items.length} posting${items.length === 1 ? "" : "s"} by title, company, or location...`}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
+              <label htmlFor="jobs-sort" className="sr-only">
+                Sort postings
+              </label>
+              <select
+                id="jobs-sort"
+                className="jobs-search"
+                style={{ width: "auto", minWidth: 132 }}
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as "fit" | "newest" | "pay")}
+              >
+                <option value="fit">Sort: Best fit</option>
+                <option value="newest">Sort: Newest</option>
+                <option value="pay">Sort: Highest pay</option>
+              </select>
+            </>
           ) : (
             <p className="muted small">
               {counts?.matches ?? 0} matching · {counts?.saved ?? 0} saved

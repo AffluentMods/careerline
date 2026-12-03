@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import { CloseIcon, DocIcon } from "../../components/icons";
 import { Button, FullPageLoader, Notice } from "../../components/ui";
@@ -96,6 +96,7 @@ function Welcome() {
 
 function Bubble({ item }: { item: ChatItem }) {
   const m = useAssistantMutations();
+  const [copied, setCopied] = useState(false);
   if (item.role === "tool") {
     return <li className="chat-tool muted small">Looked up {item.tool?.replaceAll("_", " ")}</li>;
   }
@@ -144,8 +145,15 @@ function Bubble({ item }: { item: ChatItem }) {
       ) : null}
       {item.text ? <p className="plain-text">{item.text}</p> : null}
       {item.role === "assistant" ? (
-        <button className="link-btn small" onClick={() => void navigator.clipboard?.writeText(item.text)}>
-          Copy
+        <button
+          className="link-btn small"
+          onClick={() => {
+            void navigator.clipboard?.writeText(item.text);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1800);
+          }}
+        >
+          {copied ? "Copied" : "Copy"}
         </button>
       ) : null}
     </li>
@@ -160,6 +168,7 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   const [text, setText] = useState(() => (location.state as { draft?: string } | null)?.draft ?? "");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const count = conv.data?.messages.length ?? 0;
@@ -172,9 +181,7 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   if (conv.isError) return <Notice>{errorMessage(conv.error)}</Notice>;
   const c = conv.data;
 
-  async function onPickFiles(e: ChangeEvent<HTMLInputElement>) {
-    const picked = Array.from(e.target.files ?? []);
-    e.target.value = "";
+  async function addFiles(picked: File[]) {
     if (!picked.length) return;
     setUploadError(null);
     const remaining = Math.max(0, 5 - attachments.length);
@@ -190,6 +197,19 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
         setUploadError(errorMessage(err));
       }
     }
+  }
+
+  async function onPickFiles(e: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    await addFiles(picked);
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragOver(false);
+    if (!canChat || c.source === "api" || c.pending || m.send.isPending) return;
+    void addFiles(Array.from(e.dataTransfer.files ?? []));
   }
 
   async function submit(e?: FormEvent) {
@@ -216,7 +236,18 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   }
 
   return (
-    <section className="chat-panel" aria-label={c.title}>
+    <section
+      className={`chat-panel${dragOver ? " is-drop-over" : ""}`}
+      aria-label={c.title}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={onDrop}
+    >
       <div className="row-between">
         <h2>{c.title}</h2>
         <button

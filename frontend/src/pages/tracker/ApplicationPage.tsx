@@ -12,7 +12,6 @@ import {
   formatMoney,
   formatPay,
   localToday,
-  STAGE_LABEL,
   useApplication,
   useContacts,
   useTrackerMutations,
@@ -100,7 +99,6 @@ function ApplicationView({ detail }: { detail: ApplicationDetail }) {
           <p className="muted">{[app.company, app.location, pay].filter(Boolean).join(" · ")}</p>
         </div>
         <div className="row">
-          <span className="badge">{STAGE_LABEL[app.stage]}</span>
           <MoveMenu app={app} onMove={(s) => void move(app, s)} />
         </div>
       </header>

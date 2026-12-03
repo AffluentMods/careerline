@@ -159,15 +159,20 @@ function ListView({ apps }: { apps: ApplicationSummary[] }) {
     <div className="stack">
       {followUp ? <FollowUpOffer app={followUp} onClose={clearFollowUp} /> : null}
       {error ? <Notice>{error}</Notice> : null}
-      <div className="filters">
-        <Field label="Search" value={q} onChange={(e) => setQ(e.target.value)} />
-        <SelectField
-          label="Stage"
-          value={stage}
-          placeholder="All stages"
-          options={STAGES.map((s) => ({ value: s, label: STAGE_LABEL[s] }))}
-          onChange={(e) => setStage(e.target.value as Stage | "")}
-        />
+      <div className="row-between tab-toolbar">
+        <div className="filters">
+          <Field label="Search" placeholder="Title, company, or location..." value={q} onChange={(e) => setQ(e.target.value)} />
+          <SelectField
+            label="Stage"
+            value={stage}
+            placeholder="All stages"
+            options={STAGES.map((s) => ({ value: s, label: STAGE_LABEL[s] }))}
+            onChange={(e) => setStage(e.target.value as Stage | "")}
+          />
+        </div>
+        <p className="muted small num">
+          {rows.length} of {apps.length}
+        </p>
       </div>
       <div className="table-wrap">
         <table className="data-table">

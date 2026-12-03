@@ -158,6 +158,7 @@ function Column({
   return (
     <section
       className={`board-col${over ? " is-over" : ""}`}
+      data-stage={stage}
       aria-label={label ?? STAGE_LABEL[stage]}
       onDragOver={accept}
       onDragEnter={accept}
