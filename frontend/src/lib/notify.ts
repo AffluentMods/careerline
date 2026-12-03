@@ -6,15 +6,61 @@ import { api } from "./api";
 export type Channel = "email" | "ntfy" | "webhook";
 export type WebhookKind = "discord" | "slack" | "generic";
 
+export type SmtpSecurity = "starttls" | "tls" | "none";
+
+/** Your own mail server (Gmail, Outlook, Fastmail...). The password is never sent back. */
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  from_address: string;
+  has_password: boolean;
+}
+
+export interface SmtpInput {
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  /** undefined keeps the saved password, "" removes it. */
+  password?: string;
+  from_address: string;
+}
+
+export const SMTP_PRESETS: { label: string; host: string; port: number; security: SmtpSecurity; help: string }[] = [
+  {
+    label: "Gmail",
+    host: "smtp.gmail.com",
+    port: 587,
+    security: "starttls",
+    help: "https://myaccount.google.com/apppasswords",
+  },
+  {
+    label: "Outlook.com",
+    host: "smtp-mail.outlook.com",
+    port: 587,
+    security: "starttls",
+    help: "https://account.live.com/proofs/AppPassword",
+  },
+  { label: "Fastmail", host: "smtp.fastmail.com", port: 465, security: "tls", help: "https://www.fastmail.help/hc/en-us/articles/360058752854" },
+];
+
 export interface NotifySettings {
   timezone: string;
   digest_enabled: boolean;
   digest_hour: number;
   matches_enabled: boolean;
   match_min_score: number;
+  closing_enabled: boolean;
   email_enabled: boolean;
   email_to: string;
   email_available: boolean;
+  /** Which mail server email uses: your own, the server's, or none yet. */
+  email_server: "own" | "server" | "none";
+  /** The server owner has set up a mail server everyone can use. */
+  server_smtp: boolean;
+  smtp: SmtpSettings | null;
   ntfy_enabled: boolean;
   ntfy_url: string;
   has_ntfy_token: boolean;
@@ -32,6 +78,7 @@ export interface NotifyInput {
   digest_hour: number;
   matches_enabled: boolean;
   match_min_score: number;
+  closing_enabled: boolean;
   email_enabled: boolean;
   email_to?: string;
   ntfy_enabled: boolean;
@@ -40,11 +87,13 @@ export interface NotifyInput {
   webhook_enabled: boolean;
   webhook_kind: WebhookKind;
   webhook_url?: string;
+  /** undefined keeps the saved mail server; host "" removes it. */
+  smtp?: SmtpInput;
 }
 
 export interface LogEntry {
   id: string;
-  kind: "digest" | "matches" | "test";
+  kind: "digest" | "matches" | "closing" | "test";
   channel: Channel;
   ok: boolean;
   title: string;
@@ -72,7 +121,7 @@ export function hourLabel(h: number): string {
 
 /** Build the request: only send secret fields the user actually changed. */
 export function toInput(
-  form: Omit<NotifyInput, "email_to" | "ntfy_url" | "ntfy_token" | "webhook_url">,
+  form: Omit<NotifyInput, "email_to" | "ntfy_url" | "ntfy_token" | "webhook_url" | "smtp">,
   edits: { email_to?: string; ntfy_url?: string; ntfy_token?: string; webhook_url?: string },
 ): NotifyInput {
   const out: NotifyInput = { ...form };
@@ -101,8 +150,11 @@ export function useNotifyMutations() {
       onSuccess: (s) => qc.setQueryData(notifyKeys.settings, s),
     }),
     test: useMutation({
-      mutationFn: (channel: Channel) =>
-        api<{ ok: boolean; error: string | null }>("/notifications/test", { method: "POST", body: { channel } }),
+      mutationFn: ({ channel, what }: { channel: Channel; what: "test" | "digest" }) =>
+        api<{ ok: boolean; error: string | null }>(what === "digest" ? "/notifications/digest-now" : "/notifications/test", {
+          method: "POST",
+          body: { channel },
+        }),
       onSettled: () => qc.invalidateQueries({ queryKey: notifyKeys.log }),
     }),
   };

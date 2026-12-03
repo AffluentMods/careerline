@@ -20,6 +20,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -98,7 +99,14 @@ class JobScore(UUIDPk, Base):
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     posting_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    # The score shown and used for alerts: the fit score plus the user's adjustments
+    # (employer sector, contract, years asked...). See discovery/employers.py.
     score: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The fit score alone (vault vs. posting). NULL on rows scored before adjustments existed.
+    base_score: Mapped[int | None] = mapped_column(Integer)
+    adjustments: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
     method: Mapped[str] = mapped_column(String(8), nullable=False)  # rules / ai
     model: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     summary: Mapped[str] = mapped_column(String(500), default="", nullable=False)

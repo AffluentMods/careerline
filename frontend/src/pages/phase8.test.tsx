@@ -77,6 +77,7 @@ describe("helpers", () => {
       digest_hour: 8,
       matches_enabled: false,
       match_min_score: 80,
+      closing_enabled: true,
       email_enabled: false,
       ntfy_enabled: true,
       webhook_enabled: false,
@@ -232,9 +233,13 @@ describe("notifications page", () => {
     digest_hour: 8,
     matches_enabled: false,
     match_min_score: 80,
+    closing_enabled: true,
     email_enabled: false,
     email_to: "",
     email_available: false,
+    email_server: "none",
+    server_smtp: false,
+    smtp: null,
     ntfy_enabled: true,
     ntfy_url: "https://ntfy.sh/careerline-xyz",
     has_ntfy_token: true,
@@ -255,7 +260,6 @@ describe("notifications page", () => {
     });
     wrap(<NotificationsPage />);
     expect(await screen.findByDisplayValue("https://ntfy.sh/careerline-xyz")).toBeInTheDocument();
-    expect(screen.getByLabelText(/^Email/)).toBeDisabled(); // no SMTP on this server
     await userEvent.click(screen.getByRole("button", { name: "Save notification settings" }));
     const put = calls.find((c) => c.method === "PUT");
     expect(put?.body).not.toHaveProperty("ntfy_token");
@@ -263,6 +267,69 @@ describe("notifications page", () => {
     expect(put?.body).toMatchObject({ timezone: "America/Chicago", digest_enabled: true });
 
     await userEvent.click(screen.getByRole("button", { name: "Send a test" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Test by ntfy failed: The server answered with status 500.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Sending by ntfy didn't work: The server answered with status 500.",
+    );
+  });
+
+  it("sets up your own mail server and never resends the saved password", async () => {
+    let current: Record<string, unknown> = { ...SETTINGS };
+    const calls = mockApi((url, method, body) => {
+      if (url.endsWith("/notifications/settings") && method === "GET") return json(current);
+      if (url.endsWith("/notifications/settings") && method === "PUT") {
+        const b = body as { smtp?: Record<string, unknown> };
+        const { password, ...smtp } = b.smtp ?? {};
+        current = {
+          ...current,
+          ...(body as object),
+          email_server: "own",
+          email_available: true,
+          smtp: { ...smtp, from_address: smtp.username, has_password: Boolean(password) },
+        };
+        return json(current);
+      }
+      if (url.endsWith("/notifications/log")) return json([]);
+      if (url.endsWith("/notifications/digest-now")) return json({ ok: true, error: null });
+      return undefined;
+    });
+    wrap(<NotificationsPage />);
+    await userEvent.click(await screen.findByLabelText(/^Email/));
+    expect(screen.getByText(/no mail server of its own/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Send to"), "affluent@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    expect(screen.getByLabelText("Server")).toHaveValue("smtp.gmail.com");
+    expect(screen.getByLabelText("Port")).toHaveValue("587");
+    expect(screen.getByRole("link", { name: "Create a Gmail app password" })).toHaveAttribute(
+      "href",
+      "https://myaccount.google.com/apppasswords",
+    );
+    await userEvent.type(screen.getByLabelText("Username"), "affluent@example.com");
+    await userEvent.type(screen.getByLabelText(/^App password/), "abcd efgh ijkl mnop");
+    for (const b of screen.getAllByRole("button", { name: "Send a test" })) expect(b).toBeDisabled(); // save first
+    await userEvent.click(screen.getByRole("button", { name: "Save notification settings" }));
+    const put = calls.filter((c) => c.method === "PUT")[0];
+    expect(put?.body).toMatchObject({
+      email_enabled: true,
+      email_to: "affluent@example.com",
+      smtp: {
+        host: "smtp.gmail.com",
+        port: 587,
+        security: "starttls",
+        username: "affluent@example.com",
+        password: "abcd efgh ijkl mnop",
+      },
+    });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(screen.getByLabelText(/^App password/)).toHaveAttribute("placeholder", "Saved. Type to replace it.");
+
+    // Saving again without touching the mail server doesn't send it (or the password) again.
+    await userEvent.click(screen.getByRole("button", { name: "Save notification settings" }));
+    const second = calls.filter((c) => c.method === "PUT")[1];
+    expect(second?.body).not.toHaveProperty("smtp");
+
+    const emailBox = screen.getByRole("group", { name: "Email" });
+    await userEvent.click(within(emailBox).getByRole("button", { name: "Send today's digest now" }));
+    expect(await screen.findByText(/Today's digest was sent by email/)).toBeInTheDocument();
+    expect(calls.some((c) => c.url.endsWith("/notifications/digest-now"))).toBe(true);
   });
 });

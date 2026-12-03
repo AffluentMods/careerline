@@ -94,11 +94,27 @@ class FilterOut(BaseModel):
     distance_miles: float | None
 
 
+class AdjustmentOut(BaseModel):
+    key: str
+    points: int
+    label: str
+
+
 class ScoreOut(BaseModel):
     score: int
     method: str
     summary: str
     stale: bool
+    # The fit score before adjustments, and the adjustments (employer sector, contract...).
+    base: int | None = None
+    adjustments: list[AdjustmentOut] = []
+
+
+class LabelOut(BaseModel):
+    key: str
+    text: str
+    tone: str
+    why: str = ""
 
 
 class PostingSummary(BaseModel):
@@ -121,9 +137,18 @@ class PostingSummary(BaseModel):
     last_seen_at: datetime
     status: str
     application_id: uuid.UUID | None
+    # Freshness check: None (not checked), "open", "closed", or "unverified" (robots.txt).
+    freshness: str | None = None
+    checked_at: datetime | None = None
+    closed_at: datetime | None = None
+    closed_reason: str = ""
     sources: list[str]
     filter: FilterOut
     score: ScoreOut | None = None
+    # Employer sector (public, regulated, big_tech, private, staffing_agency) and labels
+    # found in the posting (contract, eligible list, years asked...).
+    sector: str = "private"
+    labels: list[LabelOut] = []
 
 
 class SightingOut(BaseModel):
@@ -177,3 +202,48 @@ class FiltersIn(Strict):
 
 class FiltersOut(FiltersIn):
     model_config = {"extra": "ignore"}  # noqa: RUF012
+
+
+# --- scoring preferences: employer sectors and label weights --------------------------------
+
+Sector = Literal["public", "regulated", "big_tech", "private", "staffing_agency"]
+WeightKey = Literal[
+    "public",
+    "regulated",
+    "big_tech",
+    "private",
+    "staffing_agency",
+    "contract",
+    "stretch",
+    "equivalent",
+    "eligible_list",
+]
+
+
+class EmployerEntry(Strict):
+    name: CompanyName
+    sector: Sector
+
+
+class ScoringIn(Strict):
+    weights: dict[WeightKey, Annotated[int, Field(ge=-30, le=30)]] = Field(default_factory=dict)
+    employers: list[EmployerEntry] = Field(default=[], max_length=300)
+
+
+class ScoringOut(BaseModel):
+    weights: dict[str, int]
+    defaults: dict[str, int]
+    employers: list[EmployerEntry]
+    # True while the list is the starting suggestion (your preferred companies), not saved.
+    seeded: bool
+    builtin_count: int
+
+
+class ClassifyIn(Strict):
+    name: CompanyName
+
+
+class ClassifyOut(BaseModel):
+    sector: str
+    source: str
+    why: str

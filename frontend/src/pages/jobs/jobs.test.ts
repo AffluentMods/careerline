@@ -25,9 +25,15 @@ function posting(over: Partial<Posting>): Posting {
     last_seen_at: "",
     status: "new",
     application_id: null,
+    freshness: null,
+    checked_at: null,
+    closed_at: null,
+    closed_reason: "",
     sources: [],
     filter: { passed: true, reasons: [], preferred: false, pay_vs_target: null, distance_miles: null },
     score: null,
+    sector: "private",
+    labels: [],
     ...over,
   };
 }

@@ -132,20 +132,20 @@ If something goes wrong, the sign-in page shows a short explanation (for example
 
 Each person chooses what to get and where in Settings → Notifications:
 
-- **Daily digest:** overdue and due-today reminders, follow-ups, and deadlines, at the hour they pick, in their time zone. Skipped on days with nothing due.
+- **Daily digest** (6am by default, in their time zone): new matches since yesterday at or above their minimum score, with score, employer type, location, pay, distance, and source; saved and tracked jobs closing within 7 days; jobs found closed since yesterday; sources with errors; and overdue and due-today to-dos. Skipped on days with nothing to report. While the digest is on, closing-soon reminders are part of it instead of separate messages. **Send today's digest now** sends it on one channel straight away, without changing the schedule.
 - **New job matches:** postings first seen in the last week that pass their filters and reach the score they choose. Checked every few minutes; each posting is announced once.
 
 Channels:
 
 | Channel | Setup |
 |---|---|
-| Email | The server owner configures one SMTP server (`CAREERLINE_SMTP_*`). Each person enters their address. |
-| ntfy | A topic address such as `https://ntfy.sh/<long-random-topic>`, or a self-hosted ntfy server, plus an optional access token. Anyone who knows a public topic name can read it, so make it long and random. |
+| Email | Each person can enter their own mail server (for Gmail: `smtp.gmail.com`, port 587, STARTTLS, their Gmail address, and an [app password](https://myaccount.google.com/apppasswords)). Otherwise email goes through the server owner's SMTP server (`CAREERLINE_SMTP_*`), if there is one. Messages are HTML with a plain-text copy. |
+| ntfy | A topic address such as `https://ntfy.sh/<long-random-topic>`, or a self-hosted ntfy server (a home-lab server like `http://192.168.1.20:8080/careerline` works for the server owner: private addresses and other ports are allowed for them), plus an optional access token (`tk_...`) or `username:password`. Anyone who knows a public topic name can read it, so make it long and random. |
 | Discord | Channel settings → Integrations → Webhooks → copy the webhook URL. |
 | Slack | An Incoming Webhook URL from a Slack app. |
-| Other | Any URL that accepts a JSON POST: `{"source", "kind", "title", "items", "link"}`. |
+| Other | Any URL that accepts a JSON POST: `{"source", "kind", "title", "items", "sections", "link"}`. |
 
-Use **Send a test** after saving. Addresses and tokens are encrypted at rest. Webhook and ntfy requests go through the same guard as job sources: only http(s), no redirects, and **no private or LAN addresses** unless the person is the server owner or `CAREERLINE_OUTBOUND_ALLOW_PRIVATE=true`. Job titles in messages are escaped for each service, so a posting can't add links, formatting, or `@everyone` mentions.
+Use **Send a test** after saving. Addresses, tokens, and mail-server details (including the password) are encrypted at rest; the password is never sent back to the browser, and a saved password is only used with the server and username it was saved for. Errors in the delivery log are CareerLine's own wording, never the mail server's reply (which can echo the username). A person's own mail server is checked like any outbound address: resolved at each send, no private or LAN addresses and only ports 25, 465, 587, and 2525 unless they're the server owner (or `CAREERLINE_OUTBOUND_ALLOW_PRIVATE=true`), and the connection goes to the checked address while TLS verifies the server's name. Webhook and ntfy requests go through the same guard as job sources: only http(s), no redirects, and **no private or LAN addresses** unless the person is the server owner or `CAREERLINE_OUTBOUND_ALLOW_PRIVATE=true`. Job titles in messages are escaped for each service, so a posting can't add links, formatting, or `@everyone` mentions.
 
 Set `CAREERLINE_PUBLIC_URL` so messages link back to CareerLine.
 

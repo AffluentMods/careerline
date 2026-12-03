@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -50,6 +51,8 @@ SOURCE_KINDS = (
     "email_alerts",
 )
 POSTING_STATUSES = ("new", "saved", "dismissed", "tracked")
+# Result of the last freshness check. NULL = not checked yet.
+FRESHNESS = ("open", "closed", "unverified")
 JOB_STATUSES = ("queued", "running", "done", "failed")
 
 
@@ -95,6 +98,10 @@ class JobPosting(UUIDPk, Timestamps, Base):
             name="fk_job_postings_application",
         ),
         _one_of("status", POSTING_STATUSES),
+        CheckConstraint(
+            "freshness IS NULL OR freshness IN ('open', 'closed', 'unverified')",
+            name="freshness",
+        ),
         Index("ix_job_postings_user_status", "user_id", "status"),
     )
 
@@ -130,6 +137,15 @@ class JobPosting(UUIDPk, Timestamps, Base):
     )
     # Set once a new-match alert has considered this posting (sent or filtered out).
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Freshness checks: is the posting still open? See discovery/freshness.py.
+    freshness: Mapped[str | None] = mapped_column(String(10))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_reason: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    # Closing-date reminders already sent: 3 (three days before) then 1 (the day before).
+    closing_reminded: Mapped[int | None] = mapped_column(SmallInteger)
 
 
 class PostingSighting(UUIDPk, Base):
@@ -208,6 +224,14 @@ class JobFilters(Timestamps, Base):
     blocked_companies: Mapped[list[str]] = mapped_column(
         ARRAY(String(200)), default=list, nullable=False
     )
+    # Points added to the fit score per employer sector and posting label. Missing keys use
+    # the defaults in discovery/employers.py.
+    score_weights: Mapped[dict[str, int]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    # The user's employer list: [{"name": ..., "sector": ...}]. NULL until first saved (the
+    # list is then seeded from preferred_companies).
+    employer_sectors: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)
 
 
 class QueuedJob(Base):

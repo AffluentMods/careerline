@@ -67,11 +67,32 @@ export interface FilterResult {
   distance_miles: number | null;
 }
 
+/** A change to the fit score from the employer's sector or the posting's details. */
+export interface Adjustment {
+  key: string;
+  points: number;
+  label: string;
+}
+
 export interface Score {
+  /** The fit score with adjustments: what's shown and used for alerts. */
   score: number;
   method: "rules" | "ai";
   summary: string;
   stale: boolean;
+  /** The fit score alone. */
+  base: number | null;
+  adjustments: Adjustment[];
+}
+
+export type Sector = "public" | "regulated" | "big_tech" | "private" | "staffing_agency";
+
+/** Something found about the posting: its employer's sector, contract, years asked... */
+export interface PostingLabel {
+  key: string;
+  text: string;
+  tone: "good" | "neutral" | "warn";
+  why: string;
 }
 
 export interface Posting {
@@ -94,9 +115,16 @@ export interface Posting {
   last_seen_at: string;
   status: "new" | "saved" | "dismissed" | "tracked";
   application_id: string | null;
+  /** Last freshness check: null (not checked yet), open, closed, or unverified (robots.txt). */
+  freshness: "open" | "closed" | "unverified" | null;
+  checked_at: string | null;
+  closed_at: string | null;
+  closed_reason: string;
   sources: string[];
   filter: FilterResult;
   score: Score | null;
+  sector: Sector;
+  labels: PostingLabel[];
 }
 
 export interface ScoreItem {
@@ -114,6 +142,8 @@ export interface ScoreDetail {
   red_flags: string[];
   stale: boolean;
   scored_at: string;
+  base_score: number;
+  adjustments: Adjustment[];
 }
 
 export interface PostingDetail extends Posting {
@@ -122,7 +152,7 @@ export interface PostingDetail extends Posting {
   score_detail: ScoreDetail | null;
 }
 
-export type View = "matches" | "filtered" | "saved" | "dismissed" | "all";
+export type View = "matches" | "filtered" | "saved" | "closed" | "dismissed" | "all";
 
 export interface PostingList {
   items: Posting[];
@@ -193,7 +223,58 @@ export const discoveryKeys = {
   postings: (view: View) => ["discovery", "postings", view] as const,
   posting: (id: string) => ["discovery", "posting", id] as const,
   filters: ["discovery", "filters"] as const,
+  scoring: ["discovery", "scoring"] as const,
 };
+
+export const SECTORS: { value: Sector; label: string; hint: string }[] = [
+  { value: "public", label: "Public employer", hint: "City, county, state, federal, schools, transit, ports." },
+  { value: "regulated", label: "Regulated employer", hint: "Hospitals, utilities, banks and credit unions, aerospace." },
+  { value: "big_tech", label: "Big tech", hint: "Microsoft, Amazon, Google and the like." },
+  { value: "private", label: "Private company", hint: "Everything else." },
+  { value: "staffing_agency", label: "Staffing agency", hint: "Shown as \"Contract via agency\"." },
+];
+
+export type WeightKey = Sector | "contract" | "stretch" | "equivalent" | "eligible_list";
+
+export const DETAIL_WEIGHTS: { value: WeightKey; label: string; hint: string }[] = [
+  { value: "contract", label: "Contract or temporary", hint: "Contract, contract-to-hire, temporary, limited duration." },
+  { value: "stretch", label: "Stretch (5+ years asked)", hint: "The posting requires five or more years of experience." },
+  { value: "equivalent", label: "Or equivalent experience", hint: "Experience can stand in for the degree." },
+  { value: "eligible_list", label: "Eligible list", hint: "Government hiring from a ranked list of applicants." },
+];
+
+export interface EmployerEntry {
+  name: string;
+  sector: Sector;
+}
+
+export interface Scoring {
+  weights: Record<WeightKey, number>;
+  defaults: Record<WeightKey, number>;
+  employers: EmployerEntry[];
+  /** True while the list is only a suggestion from your preferred companies. */
+  seeded: boolean;
+  builtin_count: number;
+}
+
+export interface SectorGuess {
+  sector: Sector;
+  source: "yours" | "built_in" | "name" | "description" | "default";
+  why: string;
+}
+
+export function sectorLabel(s: Sector): string {
+  return SECTORS.find((x) => x.value === s)?.label ?? s;
+}
+
+/** "+10" / "-5" */
+export function signed(n: number): string {
+  return n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : "0";
+}
+
+export function useScoring() {
+  return useQuery({ queryKey: discoveryKeys.scoring, queryFn: () => api<Scoring>("/discovery/scoring") });
+}
 
 export function useAdapters() {
   return useQuery({ queryKey: discoveryKeys.adapters, queryFn: () => api<Adapter[]>("/discovery/adapters"), staleTime: 3_600_000 });
@@ -262,6 +343,14 @@ export function useDiscoveryMutations() {
       mutationFn: (body: { url?: string; text?: string; title?: string; company?: string; location?: string }) =>
         api<PostingDetail>("/discovery/import", { method: "POST", body }),
       onSuccess,
+    }),
+    saveScoring: useMutation({
+      mutationFn: (body: { weights: Record<WeightKey, number>; employers: EmployerEntry[] }) =>
+        api<Scoring>("/discovery/scoring", { method: "PUT", body }),
+      onSuccess,
+    }),
+    classify: useMutation({
+      mutationFn: (name: string) => api<SectorGuess>("/discovery/scoring/classify", { method: "POST", body: { name } }),
     }),
     saveFilters: useMutation({
       mutationFn: (body: Filters) => api<Filters>("/discovery/filters", { method: "PUT", body }),

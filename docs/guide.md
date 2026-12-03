@@ -18,7 +18,7 @@ Open **Jobs** → **Sources** and add where to look. The add-source screen group
 
 | Source | What you need |
 |---|---|
-| **Job alert emails** (LinkedIn, Indeed, Glassdoor, ZipRecruiter, Monster) | Email alerts turned on at those sites, and an app password for the mailbox they arrive in (see below). |
+| **Job alert emails** (LinkedIn, Indeed, Glassdoor, ZipRecruiter, Monster, GovernmentJobs/NEOGOV, Workday career sites, Microsoft Careers, USAJOBS) | Email alerts turned on at those sites, and an app password for the mailbox they arrive in (see below). |
 | Adzuna | A free app ID and key from developer.adzuna.com. |
 | USAJOBS | A free API key and the email you registered with. |
 | JSearch (Google for Jobs: LinkedIn, Indeed, Glassdoor, company sites) | A RapidAPI key; the free plan works. |
@@ -37,11 +37,17 @@ CareerLine fetches each source on the schedule you set (every 12 hours by defaul
 3. Create an **app password** for that mailbox (Gmail: myaccount.google.com/apppasswords, which needs 2-step verification; Outlook: account.microsoft.com/security). Don't use your normal password.
 4. Add the **Job alert emails** source with the mail server (filled in for Gmail), folder, and app password, and pick which sites' alerts to read.
 
+**Government and Workday employers.** City, county, and state employers that post on GovernmentJobs.com (NEOGOV) don't allow automated fetching either, so use their alerts too: sign in at governmentjobs.com and set up a job alert, or a Job Interest Card for each agency. For employers whose careers site is on Workday (`<company>.wd1.myworkdayjobs.com`), create a candidate account there and turn on job alerts. Microsoft Careers and USAJOBS saved searches work the same way. From these alerts CareerLine also reads the pay (monthly and biweekly pay is turned into a yearly figure), the job type, and the closing date when they're listed.
+
+Alert emails in a layout CareerLine doesn't recognize are skipped and counted, and the count shows under the source (for example, "Skipped 2 alert emails..."). If that keeps happening for a site, open an issue with an anonymized copy of the email.
+
 The mailbox is opened read-only over TLS: nothing is marked read, moved, or deleted, and only messages from those sites' alert senders from the last week are read. Each job's link is cleaned of tracking codes. Alert emails only carry a title, company, and location, so paste the full description into a job (or open it from another source) for a better fit score.
 
 **Filters** (Jobs → Filters) decide what's a match: places and a radius, remote/hybrid/on-site, minimum and target pay (hourly; yearly pay is divided by 2,080), shifts, clearance, words to require or exclude, and companies to prefer or hide. Postings that fail a filter go to **Filtered** with the reason; nothing is deleted.
 
 **Add a job** you found elsewhere: paste a link (read once, if the site allows it) or paste the text.
+
+**Is it still open?** CareerLine re-checks the jobs you care about: saved and tracked jobs once a day, and new jobs that score at or above your match threshold (Settings → Notifications) every three days. A job is marked closed when its page is gone, redirects to a general careers page, or says so ("no longer accepting applications" and similar). Closed jobs move to **Jobs → Closed** with the reason. Nothing is deleted: if the job is in your tracker, its application gets a note so you can decide what to do. Sites whose robots.txt forbids automated visits (LinkedIn, Indeed, GovernmentJobs...) are never fetched; those jobs show "Not checked" and when a source or alert email last listed them. The closed-page phrases live in `backend/careerline/discovery/closed_markers.json`, so new ones can be added without code changes.
 
 ## 3. Score and decide
 
@@ -51,6 +57,13 @@ Each posting gets a **fit score** from 0 to 100 with what matches, the gaps, and
 - **(AI)** With a provider set up in Settings → AI (Claude, an OpenAI-compatible API, or a local Ollama), new matches are scored by the model. The model sees only your verified facts and the posting, which is marked as untrusted data. Settings → AI shows each call's tokens and estimated cost and enforces your monthly budget. An option (on by default) removes email addresses, phone numbers, and street addresses before text goes to a hosted provider.
 
 Scores are redone automatically when your vault changes.
+
+The score you see is the fit score plus a few points for what you've said matters (Jobs → **Employers**), and each job's page shows how it adds up:
+
+- **Employer type**: public (city, county, state, federal, schools, transit, ports; +10 by default), regulated (hospitals, utilities, banks and credit unions, aerospace; +6), big tech (+2), private (0), and staffing agencies, shown as "Contract via agency" (−10). The type comes from your own employer list first, then a built-in list (`employers.json`), then words in the company name ("County", "Credit Union", "Staffing"), then the posting text ("on behalf of our client"). Your list starts from your preferred companies; add, change, or remove entries, and use **Check a company** to see why a name gets its type.
+- **Job details** found in the posting: contract or temporary (−5), a stretch when it asks for 5 or more years (−3), "or equivalent experience" (+3), and an eligible list (government hiring from a ranked list; 0, shown as a label).
+
+Change any weight from −30 to +30. Saving re-applies them to every job at once, with no rescoring.
 
 ## 4. Tailor materials
 
@@ -92,7 +105,7 @@ Each chart has a **Show table** button.
 
 ## 9. Stay informed
 
-Settings → **Notifications**: a daily digest of what's due and alerts for strong new matches, by email, ntfy push, or a Discord, Slack, or JSON webhook. See [operations](operations.md#notifications) for setting up each channel.
+Settings → **Notifications**: a 6am digest (new matches with pay, location, distance and source, jobs closing within a week, jobs that closed, sources with errors, and what's due), alerts for strong new matches, and **closing soon** reminders (3 days and 1 day before a saved or tracked job's closing date, at your digest hour in your time zone), by email (your own Gmail or other account with an app password, or the server's mail server), ntfy push (ntfy.sh or your own server), or a Discord, Slack, or JSON webhook. See [operations](operations.md#notifications) for setting up each channel.
 
 ## 10. Keep your data safe
 

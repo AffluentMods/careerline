@@ -13,6 +13,7 @@ from careerline.ai.facts import load_facts
 from careerline.ai.providers import AiError
 from careerline.ai.scoring import ai_unavailable, postings_to_score, score_posting
 from careerline.ai.service import AiClient, client_for, get_settings, is_configured
+from careerline.discovery.employers import refresh_adjustments
 from careerline.discovery.models import JobFilters, QueuedJob
 from careerline.discovery.service import evaluate
 from careerline.models import User
@@ -93,4 +94,7 @@ async def score_postings(ctx: WorkerContext, job: QueuedJob) -> None:
                     ai = None
                 await score_posting(db, user_id, posting, ai=None, factset=factset)
             await db.commit()
+        # Scores stored before adjustments existed get them now.
+        await refresh_adjustments(db, user_id, only_missing=True)
+        await db.commit()
     log.info("scored %d postings for %s (%d with AI)", len(todo), user_id, ai_used)

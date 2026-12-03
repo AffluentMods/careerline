@@ -27,8 +27,8 @@ import re
 import socket
 import ssl
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from typing import Any
@@ -36,11 +36,16 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from pydantic import BaseModel, Field, field_validator
 
-from careerline.discovery.normalize import NormalizedPosting, clip
+from careerline.discovery.normalize import NormalizedPosting, clip, parse_pay
 from careerline.net import SafeFetcher, is_public_address
 
 MAX_MESSAGES = 150
 IMAP_TIMEOUT = 30
+# Alert emails are tens of kilobytes. Anything far bigger is skipped unread.
+MAX_MESSAGE_BYTES = 2_000_000
+MAX_HTML_CHARS = 600_000
+MAX_ITEMS = 5_000
+MAX_CONTEXT = 12
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,15 @@ class Site:
     senders: tuple[str, ...]
     # Turns a link into (job id, clean URL), or None if it isn't a job link.
     job_link: Callable[[str], tuple[str, str] | None]
+    # The employer, when every job in the site's alerts is at one company.
+    company: str = ""
+    # The employer from a job's link, when the email doesn't name it (Workday tenants).
+    company_from_url: Callable[[str], str] | None = None
+    # Only messages whose subject contains this (IMAP SUBJECT search), if set.
+    subject: str = ""
+    # What the unlabeled lines under a job title are: "company_location" (job boards)
+    # or "location" (one employer's own alerts).
+    cards: str = "company_location"
 
 
 def _qs(url: str) -> dict[str, list[str]]:
@@ -123,6 +137,69 @@ def _monster(url: str) -> tuple[str, str] | None:
     return re.sub(r"\W", "", parts.path)[-40:], f"https://{parts.netloc}{parts.path}"
 
 
+def _host_is(netloc: str, domain: str) -> bool:
+    host = netloc.lower().rpartition("@")[2].split(":")[0]
+    return host == domain or host.endswith("." + domain)
+
+
+def _governmentjobs(url: str) -> tuple[str, str] | None:
+    """NEOGOV: governmentjobs.com/careers/<agency>/jobs/<id>/<slug> or /jobs/<id>-<slug>."""
+    parts = urlsplit(url)
+    if not _host_is(parts.netloc, "governmentjobs.com"):
+        return None
+    m = re.search(r"^/careers/([A-Za-z0-9_-]{1,80})/jobs/(?:newprint/)?(\d{5,})", parts.path)
+    if m:
+        return m.group(2), f"https://www.governmentjobs.com/careers/{m.group(1)}/jobs/{m.group(2)}"
+    m = re.search(r"^/jobs/(\d{5,})", parts.path)
+    if m:
+        return m.group(1), f"https://www.governmentjobs.com/jobs/{m.group(1)}"
+    return None
+
+
+_WORKDAY_HOST = re.compile(r"^([a-z0-9-]{1,63})\.wd\d{1,3}\.myworkdayjobs\.com$")
+
+
+def _workday(url: str) -> tuple[str, str] | None:
+    """<tenant>.wd5.myworkdayjobs.com/[en-US/]<site>/job/<location>/<title>_<req id>"""
+    parts = urlsplit(url)
+    host = parts.netloc.lower().split(":")[0]
+    tenant_m = _WORKDAY_HOST.match(host)
+    if not tenant_m:
+        return None
+    m = re.search(r"/job/(?:[^?#]*/)?[^/?#]*?_([A-Za-z0-9-]{3,40})/?$", parts.path)
+    if not m or "/job/" not in parts.path:
+        return None
+    return f"{tenant_m.group(1)}:{m.group(1)}", f"https://{host}{parts.path.rstrip('/')}"
+
+
+def _microsoft(url: str) -> tuple[str, str] | None:
+    parts = urlsplit(url)
+    if not _host_is(parts.netloc, "careers.microsoft.com"):
+        return None
+    m = re.search(r"/job/(\d{5,})", parts.path)
+    job_id = m.group(1) if m else (_qs(url).get("pid") or [""])[0]
+    if not re.fullmatch(r"\d{5,}", job_id):
+        return None
+    if m:
+        return job_id, f"https://{parts.netloc.lower()}{parts.path[: m.end()]}"
+    return job_id, f"https://jobs.careers.microsoft.com/global/en/job/{job_id}"
+
+
+def _usajobs(url: str) -> tuple[str, str] | None:
+    parts = urlsplit(url)
+    if not _host_is(parts.netloc, "usajobs.gov"):
+        return None
+    m = re.search(r"/(?:job|(?:get)?job/viewdetails)/(\d{6,})", parts.path, re.I)
+    if not m:
+        return None
+    return m.group(1), f"https://www.usajobs.gov/job/{m.group(1)}"
+
+
+def _workday_company(url: str) -> str:
+    m = _WORKDAY_HOST.match(urlsplit(url).netloc.lower())
+    return m.group(1).replace("-", " ").title() if m else ""
+
+
 SITES: dict[str, Site] = {
     s.key: s
     for s in (
@@ -131,6 +208,31 @@ SITES: dict[str, Site] = {
         Site("glassdoor", "Glassdoor", ("glassdoor.com",), _glassdoor),
         Site("ziprecruiter", "ZipRecruiter", ("ziprecruiter.com",), _ziprecruiter),
         Site("monster", "Monster", ("monster.com",), _monster),
+        Site(
+            "governmentjobs",
+            "GovernmentJobs (NEOGOV)",
+            ("governmentjobs.com", "neogov.com", "neogov.net"),
+            _governmentjobs,
+        ),
+        Site(
+            "workday",
+            "Workday career sites",
+            ("myworkday.com", "myworkdayjobs.com"),
+            _workday,
+            company_from_url=_workday_company,
+            cards="location",
+        ),
+        # Microsoft sends lots of other mail, so only messages with "job" in the subject.
+        Site(
+            "microsoft",
+            "Microsoft Careers",
+            ("microsoft.com",),
+            _microsoft,
+            company="Microsoft",
+            subject="job",
+            cards="location",
+        ),
+        Site("usajobs", "USAJOBS", ("usajobs.gov",), _usajobs),
     )
 }
 
@@ -213,11 +315,20 @@ def _imap_read(
         for key in cfg.sites:
             site = SITES.get(key)
             for sender in site.senders if site else ():
-                status, data = conn.search(None, "SINCE", since, "FROM", f'"{sender}"')
+                terms = ["SINCE", since, "FROM", f'"{sender}"']
+                if site and site.subject:
+                    terms += ["SUBJECT", f'"{site.subject}"']
+                status, data = conn.search(None, *terms)
                 if status == "OK" and data and data[0]:
                     ids += data[0].split()
         out: list[bytes] = []
         for msg_id in sorted(set(ids), key=int, reverse=True)[:MAX_MESSAGES]:
+            status, data = conn.fetch(msg_id.decode(), "(RFC822.SIZE)")
+            head = data[0] if data and isinstance(data[0], bytes) else b""
+            size = re.search(rb"RFC822\.SIZE (\d+)", head)
+            if status != "OK" or not size or int(size.group(1)) > MAX_MESSAGE_BYTES:
+                out.append(b"")  # counted as skipped, never downloaded
+                continue
             # BODY.PEEK leaves the message unread.
             status, data = conn.fetch(msg_id.decode(), "(BODY.PEEK[])")
             if status == "OK":
@@ -262,13 +373,117 @@ async def _check_host(f: SafeFetcher, host: str, port: int) -> str:
 _GENERIC = re.compile(
     r"^(view( (all|more|similar))?( jobs?)?|see (all|more)( jobs)?|apply( now)?|easy apply|"
     r"save|unsubscribe|manage alerts?|more jobs|new|promoted|job alert|\d+ new jobs?.*|"
-    r"show more|search jobs|update your preferences|view job)$",
+    r"show more|search jobs|update your preferences|view job|view (job )?details|"
+    r"learn more|read more|more info(rmation)?)$",
+    re.I,
+)
+
+# "Label: value" lines in government and Workday alerts. Each label maps to a field.
+_LABELS: dict[str, str] = {}
+for _field, _names in {
+    "company": (
+        "agency",
+        "department",
+        "employer",
+        "organization",
+        "company",
+        "hiring agency",
+        "hiring organization",
+        "hiring department",
+    ),
+    "location": ("location", "locations", "job location", "work location", "duty location"),
+    "pay": (
+        "salary",
+        "pay",
+        "pay range",
+        "salary range",
+        "compensation",
+        "wage",
+        "hourly rate",
+        "pay scale",
+    ),
+    "closes": (
+        "closing date",
+        "closing",
+        "closes",
+        "close date",
+        "closing date/time",
+        "apply by",
+        "application deadline",
+        "deadline",
+        "open until",
+    ),
+    "employment_type": (
+        "job type",
+        "employment type",
+        "position type",
+        "appointment type",
+        "work schedule",
+        "schedule",
+        "time type",
+    ),
+}.items():
+    for _name in _names:
+        _LABELS[_name] = _field
+_LABEL_NAMES = "|".join(re.escape(n) for n in sorted(_LABELS, key=len, reverse=True))
+# "Location: Tacoma, WA" or "Location - Tacoma, WA" ...
+_LABEL_RE = re.compile(rf"^({_LABEL_NAMES})(?:\s*:\s*|\s+-\s+)(.+)$", re.I)
+# ... or "Location" alone, with the value on the next line.
+_BARE_LABEL_RE = re.compile(rf"^({_LABEL_NAMES})\s*:?$", re.I)
+
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+_DATE_RE = re.compile(
+    r"(\d{4})-(\d{1,2})-(\d{1,2})"
+    r"|(\d{1,2})/(\d{1,2})/(\d{2,4})"
+    rf"|\b({_MONTHS})[a-z]*\.?\s+(\d{{1,2}}),?\s+(\d{{4}})",
+    re.I,
+)
+_OPEN_PERIOD = re.compile(
+    r"\bopen(?:ing)?(?: period)?:?\s+(\S+(?:\s+\d{1,2},?\s+\d{4})?)\s+"
+    r"(?:to|through|-|\N{EN DASH})\s+(.{6,20})",
+    re.I,
+)
+_CLOSES_PHRASE = re.compile(
+    r"\b(?:clos(?:es|ing)(?: on| date)?|apply by|deadline)\b\W{0,3}(.{6,30})", re.I
+)
+_GENERIC_SENDER = re.compile(
+    r"governmentjobs|neogov|usajobs|workday|no-?reply|do.?not.?reply|job ?alerts?|careers?$|"
+    r"notifications?|talent|recruit",
     re.I,
 )
 
 
+_BLOCKS = frozenset(
+    [
+        "p",
+        "div",
+        "td",
+        "th",
+        "tr",
+        "li",
+        "ul",
+        "ol",
+        "table",
+        "tbody",
+        "br",
+        "hr",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "section",
+        "article",
+    ]
+)
+
+
 class _Walker(HTMLParser):
-    """Flattens an email into a sequence of ("text", str) and ("link", href, text)."""
+    """Flattens an email into a sequence of ("text", str) and ("link", href, text).
+
+    Nothing is executed or fetched: scripts, styles and the head are dropped, and only
+    link targets and visible text are kept."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -277,19 +492,31 @@ class _Walker(HTMLParser):
         self._link_text: list[str] = []
         self._skip = 0
 
+    def _add(self, item: tuple[str, ...]) -> None:
+        if len(self.items) < MAX_ITEMS:
+            self.items.append(item)
+
+    def _end_link(self) -> None:
+        if self._href is not None:
+            self._add(("link", self._href, " ".join(self._link_text).strip()[:300]))
+            self._href = None
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("style", "script", "head", "title"):
+        if tag in ("style", "script", "head", "title", "noscript", "template"):
             self._skip += 1
+        # A link left open runs into the next row or block: end it there.
+        if tag in _BLOCKS and self._href is not None and self._link_text:
+            self._end_link()
         if tag == "a":
-            self._href = dict(attrs).get("href") or ""
+            self._end_link()
+            self._href = (dict(attrs).get("href") or "")[:2000]
             self._link_text = []
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("style", "script", "head", "title") and self._skip:
+        if tag in ("style", "script", "head", "title", "noscript", "template") and self._skip:
             self._skip -= 1
-        if tag == "a" and self._href is not None:
-            self.items.append(("link", self._href, " ".join(self._link_text).strip()))
-            self._href = None
+        if tag == "a":
+            self._end_link()
 
     def handle_data(self, data: str) -> None:
         if self._skip:
@@ -298,9 +525,10 @@ class _Walker(HTMLParser):
         if not text:
             return
         if self._href is not None:
-            self._link_text.append(text)
+            if len(self._link_text) < 20:
+                self._link_text.append(text)
         else:
-            self.items.append(("text", text))
+            self._add(("text", text[:500]))
 
 
 def _html_body(msg: EmailMessage) -> tuple[str, str]:
@@ -311,12 +539,12 @@ def _html_body(msg: EmailMessage) -> tuple[str, str]:
             continue
         try:
             content = part.get_content()
-        except (LookupError, UnicodeError, AssertionError):
+        except (LookupError, UnicodeError, AssertionError, ValueError):
             continue
         if ctype == "text/html" and not html and isinstance(content, str):
-            html = content
+            html = content[:MAX_HTML_CHARS]
         elif ctype == "text/plain" and not plain and isinstance(content, str):
-            plain = content
+            plain = content[:MAX_HTML_CHARS]
     return html, plain
 
 
@@ -324,24 +552,137 @@ def _plain_to_items(plain: str) -> list[tuple[str, ...]]:
     items: list[tuple[str, ...]] = []
     for line in plain.splitlines():
         line = line.strip()
+        if not line:
+            items.append(("break",))
+            continue
         for url in re.findall(r"https?://\S+", line):
-            items.append(("link", url.rstrip(">)."), ""))
+            items.append(("link", url.rstrip(">).")[:2000], ""))
         rest = re.sub(r"<?https?://\S+>?", "", line).strip(" -:|")
         if rest:
-            items.append(("text", rest))
+            items.append(("text", rest[:500]))
+        if len(items) >= MAX_ITEMS:
+            break
     return items
 
 
 def _looks_like_title(text: str) -> bool:
     words = text.split()
-    return 1 <= len(words) <= 16 and not _GENERIC.match(text) and len(text) <= 150
+    return (
+        1 <= len(words) <= 16
+        and not _GENERIC.match(text)
+        and len(text) <= 150
+        and not _LABEL_RE.match(text)
+        and not _BARE_LABEL_RE.match(text)
+    )
 
 
-def parse_alert(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting]:
-    """The jobs listed in one alert email."""
+def parse_date(text: str) -> date | None:
+    """A date like 12/15/2026, 2026-12-15 or December 15, 2026 (US order)."""
+    m = _DATE_RE.search(text)
+    if not m:
+        return None
+    try:
+        if m.group(1):
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if m.group(4):
+            year = int(m.group(6))
+            return date(year + 2000 if year < 100 else year, int(m.group(4)), int(m.group(5)))
+        month = _MONTHS.split("|").index(m.group(7)[:3].lower()) + 1
+        return date(int(m.group(9)), month, int(m.group(8)))
+    except ValueError:
+        return None
+
+
+@dataclass
+class _Fields:
+    company: str = ""
+    location: str = ""
+    pay: str = ""
+    closes: str = ""
+    employment_type: str = ""
+    rest: list[str] = field(default_factory=list)
+
+
+def _fields(lines: list[str]) -> _Fields:
+    """Split a job's lines into labeled fields ("Location: Tacoma, WA", or the label and
+    value on separate lines) and the rest."""
+    out = _Fields()
+    pending: str | None = None
+    for line in lines:
+        m = _LABEL_RE.match(line)
+        if m:
+            key = _LABELS[m.group(1).lower()]
+            if not getattr(out, key):
+                setattr(out, key, m.group(2).strip())
+            pending = None
+            continue
+        m = _BARE_LABEL_RE.match(line)
+        if m:
+            pending = _LABELS[m.group(1).lower()]
+            continue
+        if pending is not None:
+            if not getattr(out, pending):
+                setattr(out, pending, line)
+            pending = None
+            continue
+        out.rest.append(line)
+    return out
+
+
+def _closes_on(f: _Fields, lines: list[str]) -> date | None:
+    if f.closes:
+        return parse_date(f.closes)  # "Continuous" and the like: no date
+    blob = " ".join(lines)
+    m = _OPEN_PERIOD.search(blob)
+    if m:
+        return parse_date(m.group(2))
+    m = _CLOSES_PHRASE.search(blob)
+    return parse_date(m.group(1)) if m else None
+
+
+def _pay(text: str) -> tuple[int, int, str] | None:
+    """Pay from a salary line. Government postings often quote monthly or biweekly pay,
+    which is turned into a yearly figure."""
+    if not text:
+        return None
+    pay = parse_pay(text)
+    if pay is None:
+        return None
+    lo, hi, _period = pay
+    per_year = 12 if re.search(r"month", text, re.I) else 0
+    per_year = per_year or (26 if re.search(r"bi-?weekly", text, re.I) else 0)
+    if per_year:
+        return lo * per_year, hi * per_year, "year"
+    if re.search(r"\bhourly\b", text, re.I):
+        return lo, hi, "hour"
+    if re.search(r"\bannual(ly)?\b|\byearly\b", text, re.I):
+        return lo, hi, "year"
+    return pay
+
+
+_COUNTRY_PREFIX = re.compile(r"^(?:USA|US|United States)\s*-+\s*", re.I)
+
+
+def _sender_company(display_name: str) -> str:
+    name = display_name.strip().strip('"')
+    if not name or "@" in name or _GENERIC_SENDER.search(name):
+        return ""
+    return clip(name, 200)
+
+
+class _Unrecognized(Exception):
+    """From a chosen site's sender, but no jobs could be read from it."""
+
+
+def _parse(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting] | None:
+    """The jobs in one alert email; None if it isn't from a chosen site.
+
+    Raises _Unrecognized when the sender matched but no jobs were found in it."""
+    if not raw or len(raw) > MAX_MESSAGE_BYTES:
+        raise _Unrecognized
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     assert isinstance(msg, EmailMessage)  # noqa: S101
-    _, address = email.utils.parseaddr(str(msg.get("From", "")))
+    display, address = email.utils.parseaddr(str(msg.get("From", "")))
     domain = address.rpartition("@")[2].lower().rstrip(".")
     sites = [SITES[k] for k in site_keys if k in SITES]
     # The sender's domain must be the site's domain or a subdomain of it, so look-alikes
@@ -351,17 +692,23 @@ def parse_alert(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting]:
         None,
     )
     if site is None:
-        return []
+        return None
+    if site.subject and site.subject not in str(msg.get("Subject", "")).lower():
+        return None
     html, plain = _html_body(msg)
+    items: list[tuple[str, ...]] = []
     if html:
         walker = _Walker()
         try:
             walker.feed(html)
             walker.close()
+            walker._end_link()
         except Exception:
             walker.items = []
-        items = walker.items or _plain_to_items(plain)
-    else:
+        items = walker.items
+    # Plain-text alerts list each job's lines first, then its link.
+    plain_mode = not items
+    if plain_mode:
         items = _plain_to_items(plain)
     received = None
     try:
@@ -373,7 +720,28 @@ def parse_alert(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting]:
     jobs: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     current: str | None = None
+    block: list[str] = []  # plain text: the lines since the last blank line or link
     for item in items:
+        if plain_mode:
+            if item[0] == "break":
+                block = []
+            elif item[0] == "text":
+                if not _GENERIC.match(item[1]) and len(block) < MAX_CONTEXT:
+                    block.append(item[1])
+            else:
+                found = site.job_link(_unwrap(item[1]))
+                if found and found[0] not in jobs and block:
+                    title = next((b for b in block if _looks_like_title(b)), "")
+                    jobs[found[0]] = {
+                        "url": found[1],
+                        "title": title,
+                        "context": [b for b in block if b != title],
+                    }
+                    order.append(found[0])
+                block = []
+            continue
+        if item[0] == "break":
+            continue
         if item[0] == "link":
             found = site.job_link(_unwrap(item[1]))
             if found is None:
@@ -388,38 +756,69 @@ def parse_alert(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting]:
             text = item[2]
             if text and _looks_like_title(text) and not job["title"]:
                 job["title"] = text
-            elif text and not _GENERIC.match(text) and len(job["context"]) < 6:
+            elif text and not _GENERIC.match(text) and len(job["context"]) < MAX_CONTEXT:
                 job["context"].append(text)
             current = job_id
-        elif current is not None and len(jobs[current]["context"]) < 6:
+        elif current is not None and len(jobs[current]["context"]) < MAX_CONTEXT:
             text = item[1]
             if not _GENERIC.match(text) and len(text) <= 200:
                 jobs[current]["context"].append(text)
 
     out = []
+    fallback_company = site.company or _sender_company(display)
     for job_id in order:
         job = jobs[job_id]
         context = [c for c in job["context"] if c != job["title"]]
         title = job["title"] or next((c for c in context if _looks_like_title(c)), "")
         if not title:
             continue
-        rest = [c for c in context if c != title]
-        company, location = _company_location(rest)
-        snippet = "\n".join(rest[:4])
-        out.append(
-            NormalizedPosting(
-                external_id=f"{site.key}:{job_id}"[:300],
-                title=clip(title, 200),
-                company=company,
-                location=location,
-                description=(f"{snippet}\n\n" if snippet else "")
-                + f"From a {site.label} job alert email. Open the link for the full description, "
-                "or paste it into the job to improve the fit score.",
-                url=job["url"],
-                posted_at=received,
-            ).finish()
+        lines = [c for c in context if c != title]
+        f = _fields(lines)
+        plain_lines = [r for r in f.rest if "$" not in r and len(r) <= 100]
+        if f.company or f.location:
+            # Labeled layout: the labels say what's what. An unlabeled first line is
+            # usually the employer.
+            first = "" if site.cards == "location" else next(iter(plain_lines), "")
+            company, location = f.company or first, f.location
+        elif site.cards == "location":
+            # Single-employer alerts (Workday, Microsoft): the line under the title is
+            # the location, like "USA - Auburn, WA".
+            company, location = "", next(iter(plain_lines), "")
+        else:
+            company, location = _company_location(plain_lines)
+        location = _COUNTRY_PREFIX.sub("", location)
+        company = site.company or company or fallback_company
+        if not company and site.company_from_url:
+            company = site.company_from_url(job["url"])
+        pay = _pay(f.pay or next((r for r in lines if "$" in r), ""))
+        snippet = "\n".join(lines[:8])
+        posting = NormalizedPosting(
+            external_id=f"{site.key}:{job_id}"[:300],
+            title=clip(title, 200),
+            company=clip(company, 200),
+            location=clip(location, 200),
+            description=(f"{snippet}\n\n" if snippet else "")
+            + f"From a {site.label} job alert email. Open the link for the full description, "
+            "or paste it into the job to improve the fit score.",
+            url=job["url"],
+            posted_at=received,
+            closes_on=_closes_on(f, lines),
+            employment_type=f.employment_type,
         )
+        if pay:
+            posting.pay_min_cents, posting.pay_max_cents, posting.pay_period = pay
+        out.append(posting.finish())
+    if not out:
+        raise _Unrecognized
     return out
+
+
+def parse_alert(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting]:
+    """The jobs listed in one alert email ([] if it isn't one, or can't be read)."""
+    try:
+        return _parse(raw, site_keys) or []
+    except Exception:
+        return []
 
 
 def _company_location(lines: list[str]) -> tuple[str, str]:
@@ -432,6 +831,12 @@ def _company_location(lines: list[str]) -> tuple[str, str]:
     company = lines[0] if lines else ""
     location = lines[1] if len(lines) > 1 and len(lines[1]) <= 80 else ""
     return clip(company, 200), clip(location, 200)
+
+
+class AlertPostings(list[NormalizedPosting]):
+    """The postings found, plus a note about alert emails that couldn't be read."""
+
+    note: str = ""
 
 
 async def fetch_email_alerts(
@@ -448,10 +853,23 @@ async def fetch_email_alerts(
     except MailboxError as exc:
         raise SourceError(str(exc)) from None
     seen: set[str] = set()
-    out: list[NormalizedPosting] = []
+    out = AlertPostings()
+    skipped = 0
     for raw in raw_messages:
-        for p in parse_alert(raw, config.sites):
+        try:
+            found = _parse(raw, config.sites) or []
+        except Exception:
+            # Unknown layouts, broken or oversized messages: skipped and counted, never fatal.
+            skipped += 1
+            continue
+        for p in found:
             if p.external_id not in seen:
                 seen.add(p.external_id)
                 out.append(p)
-    return out[:MAX_POSTINGS_PER_FETCH]
+    if skipped:
+        out.note = (
+            f"Skipped {skipped} alert email{'s' if skipped != 1 else ''} that CareerLine "
+            "couldn't read (an unknown layout, or too large)."
+        )
+    del out[MAX_POSTINGS_PER_FETCH:]
+    return out

@@ -129,6 +129,13 @@ async def _fill_every_encrypted_column(
             "ntfy_token": "tk_secret",
             "webhook_kind": "discord",
             "webhook_url": "https://discord.com/api/webhooks/1/token",
+            "smtp": {
+                "host": "smtp.example.com",
+                "port": 587,
+                "security": "starttls",
+                "username": "jordan@example.com",
+                "password": "rotation-test-password",
+            },
         },
     )
     assert r.status_code == 200, r.text

@@ -46,6 +46,10 @@ const SITE_LABEL: Record<string, string> = {
   glassdoor: "Glassdoor",
   ziprecruiter: "ZipRecruiter",
   monster: "Monster",
+  governmentjobs: "GovernmentJobs (NEOGOV)",
+  workday: "Workday career sites",
+  microsoft: "Microsoft Careers",
+  usajobs: "USAJOBS",
 };
 
 function SpecFields({
@@ -236,6 +240,7 @@ function SourceRow({ source, adapter }: { source: Source; adapter?: Adapter }) {
             {statusText(source)}
           </p>
           {source.last_status === "error" && source.last_error ? <p className="small text-danger">{source.last_error}</p> : null}
+          {source.last_status === "ok" && source.last_error ? <p className="muted small">{source.last_error}</p> : null}
         </div>
         <div className="entry-actions">
           <Button

@@ -136,7 +136,8 @@ async def fetch_source(ctx: WorkerContext, job: QueuedJob) -> None:
             await db.commit()
             raise PermanentError(error)
         stored = await store_postings(db, source.user_id, source, postings)
-        source.last_status, source.last_error = "ok", ""
+        # A successful run can still carry a note, like alert emails that were skipped.
+        source.last_status, source.last_error = "ok", str(getattr(postings, "note", ""))[:300]
         source.last_found, source.last_new = stored.found, len(stored.new_ids)
         if stored.new_ids:
             await queue.enqueue(

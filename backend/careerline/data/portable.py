@@ -82,6 +82,7 @@ SECRET_COLUMNS = frozenset(
         ("notification_settings", "ntfy_url_enc"),
         ("notification_settings", "ntfy_token_enc"),
         ("notification_settings", "webhook_url_enc"),
+        ("notification_settings", "smtp_enc"),
     }
 )
 Context = Callable[[uuid.UUID, dict[str, Any]], str]

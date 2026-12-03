@@ -104,6 +104,7 @@ FIELDS: tuple[EncryptedField, ...] = (
         "webhook_url_enc",
         lambda r: contexts.notify(_uid(r), "webhook_url"),
     ),
+    EncryptedField("notification_settings", "smtp_enc", lambda r: contexts.notify(_uid(r), "smtp")),
 )
 
 

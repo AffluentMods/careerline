@@ -25,6 +25,7 @@ from careerline.ai.models import JobScore
 from careerline.ai.prompting import untrusted
 from careerline.ai.providers import AiError
 from careerline.ai.service import AiClient, model_for, structured
+from careerline.discovery.employers import apply, assess, employer_list, weights_of
 from careerline.discovery.models import JobFilters, JobPosting
 from careerline.discovery.schemas import ScoreOut
 from careerline.discovery.service import evaluate
@@ -451,9 +452,15 @@ async def save_score(
     result: ScoreResult,
     vault_hash: str,
     model: str = "",
+    adjustments: list[dict[str, Any]] | None = None,
 ) -> None:
+    """Store a fit score. ``adjustments`` (employer sector, contract...) are added on top;
+    the fit score alone is kept in base_score."""
+    adjustments = adjustments or []
     values = {
-        "score": result.score,
+        "score": apply(result.score, adjustments),
+        "base_score": result.score,
+        "adjustments": adjustments,
         "method": result.method,
         "model": model or result.model,
         "summary": result.summary[:500],
@@ -484,7 +491,12 @@ async def scores_for(
     current = (await load_facts(db, user_id)).digest()
     return {
         r.posting_id: ScoreOut(
-            score=r.score, method=r.method, summary=r.summary, stale=r.vault_hash != current
+            score=r.score,
+            method=r.method,
+            summary=r.summary,
+            stale=r.vault_hash != current,
+            base=r.base_score if r.base_score is not None else r.score,
+            adjustments=r.adjustments or [],
         )
         for r in rows
     }
@@ -503,6 +515,8 @@ async def score_detail(
     detail = row.detail or {}
     return {
         "score": row.score,
+        "base_score": row.base_score if row.base_score is not None else row.score,
+        "adjustments": row.adjustments or [],
         "method": row.method,
         "model": row.model,
         "summary": row.summary,
@@ -537,6 +551,7 @@ async def score_posting(
         result.red_flags = [*evaluate(posting, filters).reasons, *result.red_flags][:8]
     else:
         result = score_with_rules(posting, factset, evaluate(posting, filters).reasons)
+    employers, _ = employer_list(filters)
     await save_score(
         db,
         user_id,
@@ -544,6 +559,7 @@ async def score_posting(
         result,
         factset.digest(),
         model=model_for(ai.settings, "score") if ai else "",
+        adjustments=assess(posting, employers).adjustments(weights_of(filters)),
     )
     return result
 

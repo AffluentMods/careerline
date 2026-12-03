@@ -2456,3 +2456,135 @@ code {
     align-items: start;
   }
 }
+
+/* ---- Scoring: posting labels, score breakdown, employer list ------------------------- */
+.text-ok {
+  color: var(--ok);
+}
+.label-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.score-breakdown {
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  min-width: min(100%, 360px);
+}
+.score-breakdown th,
+.score-breakdown td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-weight: 400;
+}
+.score-breakdown td {
+  text-align: right;
+  padding-left: 24px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.score-breakdown .score-total th,
+.score-breakdown .score-total td {
+  border-bottom: 0;
+  font-weight: 650;
+}
+.weight-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.weight-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.weight-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.weight-label {
+  font-weight: 560;
+}
+.weight-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.weight-input input,
+.employer-table input,
+.employer-table select {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  min-height: 40px;
+}
+.weight-input input {
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.employer-table input {
+  width: 100%;
+  min-width: 12ch;
+}
+.employer-table td {
+  vertical-align: middle;
+}
+.weight-input input:focus-visible,
+.employer-table input:focus-visible,
+.employer-table select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+  border-color: transparent;
+}
+.cell-action {
+  width: 1%;
+  white-space: nowrap;
+}
+.add-employer {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.add-employer.check-company {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.cell-action .link-btn {
+  min-height: 32px;
+  padding: 0 4px;
+}
+.mail-server {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.smtp-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 640px) {
+  .add-employer,
+  .smtp-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .weight-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+}

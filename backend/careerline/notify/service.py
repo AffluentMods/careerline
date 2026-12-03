@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
@@ -13,17 +15,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline.ai.models import JobScore
 from careerline.config import Settings
-from careerline.discovery.models import JobFilters, JobPosting
-from careerline.discovery.service import evaluate
+from careerline.discovery.employers import SECTOR_LABEL, classify, employer_list
+from careerline.discovery.models import JobFilters, JobPosting, JobSource, PostingSighting
+from careerline.discovery.service import MODE_LABEL, evaluate
 from careerline.net import SafeFetcher
 from careerline.notify import senders
 from careerline.notify.models import NotificationLog, NotificationSettings, setting_context
-from careerline.notify.senders import Message, SendError
+from careerline.notify.senders import Item, Message, Section, SendError, SmtpConfig
 from careerline.security.crypto import FieldCipher
 from careerline.tracker.service import agenda_items
 
 MAX_MATCHES = 10
 MATCH_WINDOW = timedelta(days=7)
+# The digest covers what happened since the last one went out (or the last day), at most
+# the last three days.
+DIGEST_SINCE = timedelta(hours=24)
+DIGEST_MAX_SINCE = timedelta(days=3)
+DIGEST_CLOSING_DAYS = 7
+DIGEST_LIMIT = 10
 
 
 def zone(name: str) -> ZoneInfo:
@@ -44,9 +53,10 @@ async def get_row(db: AsyncSession, user_id: uuid.UUID) -> NotificationSettings:
             user_id=user_id,
             timezone="UTC",
             digest_enabled=False,
-            digest_hour=8,
+            digest_hour=6,
             matches_enabled=False,
             match_min_score=80,
+            closing_enabled=True,
             email_enabled=False,
             ntfy_enabled=False,
             webhook_enabled=False,
@@ -62,23 +72,48 @@ class Channels:
     ntfy_url: str = ""
     ntfy_token: str = ""
     webhook_url: str = ""
+    smtp: dict[str, Any] = field(default_factory=dict)
 
 
 def secrets_of(cipher: FieldCipher, row: NotificationSettings) -> Channels:
-    def dec(value: str | None, field: str) -> str:
-        return cipher.decrypt(value, setting_context(row.user_id, field)) if value else ""
+    def dec(value: str | None, field_name: str) -> str:
+        return cipher.decrypt(value, setting_context(row.user_id, field_name)) if value else ""
 
+    smtp_json = dec(row.smtp_enc, "smtp")
     return Channels(
         email_to=dec(row.email_to_enc, "email_to"),
         ntfy_url=dec(row.ntfy_url_enc, "ntfy_url"),
         ntfy_token=dec(row.ntfy_token_enc, "ntfy_token"),
         webhook_url=dec(row.webhook_url_enc, "webhook_url"),
+        smtp=json.loads(smtp_json) if smtp_json else {},
     )
+
+
+def own_smtp(ch: Channels) -> SmtpConfig | None:
+    """The user's own mail server, when they've set one up."""
+    s = ch.smtp
+    if not s.get("host"):
+        return None
+    return SmtpConfig(
+        host=str(s["host"]),
+        port=int(s.get("port") or 587),
+        security=str(s.get("security") or "starttls"),
+        username=str(s.get("username") or ""),
+        password=str(s.get("password") or ""),
+        sender=str(s.get("from_address") or s.get("username") or ""),
+    )
+
+
+def email_server(ch: Channels, settings: Settings) -> str:
+    """Which mail server email goes through: "own", "server" (the instance's) or "none"."""
+    if own_smtp(ch) is not None:
+        return "own"
+    return "server" if settings.smtp_enabled else "none"
 
 
 def enabled_channels(row: NotificationSettings, ch: Channels, settings: Settings) -> list[str]:
     out = []
-    if row.email_enabled and ch.email_to and settings.smtp_enabled:
+    if row.email_enabled and ch.email_to and email_server(ch, settings) != "none":
         out.append("email")
     if row.ntfy_enabled and ch.ntfy_url:
         out.append("ntfy")
@@ -98,7 +133,16 @@ async def send_one(
     if channel == "email":
         if not ch.email_to:
             raise SendError("Add an email address first.")
-        await senders.send_email(settings, ch.email_to, msg)
+        own = own_smtp(ch)
+        if own is not None:
+            # A user's own server is checked like any outbound address (no private
+            # networks unless allowed) and the connection is pinned to the checked address.
+            config = await senders.pin_smtp(own, fetcher.resolver, fetcher.allow_private)
+        elif settings.smtp_enabled:
+            config = SmtpConfig.from_settings(settings)
+        else:
+            raise SendError("Set up a mail server first.")
+        await senders.send_email(config, ch.email_to, msg)
     elif channel == "ntfy":
         if not ch.ntfy_url:
             raise SendError("Add an ntfy topic address first.")
@@ -121,7 +165,7 @@ async def deliver(
     channels: list[str] | None = None,
 ) -> dict[str, str | None]:
     """Send on each channel and log the outcome. Returns {channel: error or None}.
-    The caller commits."""
+    The caller commits. Errors are our own wording and never include secrets."""
     ch = secrets_of(cipher, row)
     results: dict[str, str | None] = {}
     for channel in channels if channels is not None else enabled_channels(row, ch, settings):
@@ -147,6 +191,13 @@ def _link(settings: Settings, path: str) -> str:
     return f"{settings.public_url.rstrip('/')}{path}" if settings.public_url else ""
 
 
+link_to = _link
+
+
+def _day(d: date) -> str:
+    return d.strftime("%a %b ") + str(d.day)
+
+
 def _when(due: date, today: date) -> str:
     if due < today:
         days = (today - due).days
@@ -155,28 +206,270 @@ def _when(due: date, today: date) -> str:
         return "Today"
     if due == today + timedelta(days=1):
         return "Tomorrow"
-    return due.strftime("%a %b ") + str(due.day)
+    return _day(due)
 
 
-async def build_digest(
+def _plural(n: int, word: str, plural: str = "") -> str:
+    return f"{n} {word if n == 1 else plural or word + 's'}"
+
+
+def pay_text(p: JobPosting) -> str:
+    if p.pay_min_cents is None and p.pay_max_cents is None:
+        return ""
+    unit = "/hr" if p.pay_period == "hour" else "/yr"
+    lo = (p.pay_min_cents if p.pay_min_cents is not None else p.pay_max_cents or 0) / 100
+    hi = (p.pay_max_cents if p.pay_max_cents is not None else p.pay_min_cents or 0) / 100
+
+    def fmt(v: float) -> str:
+        return f"${v / 1000:.0f}k" if unit == "/yr" else f"${v:,.2f}".replace(".00", "")
+
+    return f"{fmt(lo)}{'' if hi == lo else '-' + fmt(hi)}{unit}"
+
+
+def _job(p: JobPosting) -> str:
+    return f"{p.title}{' at ' + p.company if p.company else ''}"
+
+
+async def _first_sources(
+    db: AsyncSession, user_id: uuid.UUID, posting_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    if not posting_ids:
+        return {}
+    rows = await db.execute(
+        select(PostingSighting.posting_id, PostingSighting.source_label)
+        .where(PostingSighting.user_id == user_id, PostingSighting.posting_id.in_(posting_ids))
+        .order_by(PostingSighting.seen_at)
+    )
+    out: dict[uuid.UUID, str] = {}
+    for posting_id, label in rows.all():
+        out.setdefault(posting_id, label)
+    return out
+
+
+def match_detail(p: JobPosting, distance: float | None, source: str, sector: str = "") -> str:
+    """Sector, location, pay, distance and source, for one match."""
+    where = p.location or (MODE_LABEL.get(p.work_mode or "", "") if p.work_mode else "")
+    if p.work_mode == "remote" and p.location and "remote" not in p.location.lower():
+        where = f"{p.location} (remote)"
+    parts = [
+        SECTOR_LABEL.get(sector, "") if sector and sector != "private" else "",
+        where,
+        pay_text(p),
+        f"{round(distance)} mi away" if distance is not None and p.work_mode != "remote" else "",
+        f"via {source}" if source else "",
+    ]
+    return " · ".join(x for x in parts if x)
+
+
+def _posting_link(settings: Settings, p: JobPosting) -> str:
+    return _link(settings, f"/jobs/postings/{p.id}")
+
+
+def digest_since(row: NotificationSettings, now: datetime) -> datetime:
+    if row.last_digest_at is None:
+        return now - DIGEST_SINCE
+    return max(row.last_digest_at, now - DIGEST_MAX_SINCE)
+
+
+async def digest_matches(
+    db: AsyncSession, row: NotificationSettings, settings: Settings, since: datetime
+) -> Section | None:
+    """New postings since yesterday that pass the filters and reach the match threshold."""
+    rows = await db.execute(
+        select(JobPosting, JobScore.score)
+        .join(
+            JobScore,
+            (JobScore.user_id == JobPosting.user_id) & (JobScore.posting_id == JobPosting.id),
+        )
+        .where(
+            JobPosting.user_id == row.user_id,
+            JobPosting.status == "new",
+            JobPosting.first_seen_at >= since,
+            JobPosting.freshness.is_distinct_from("closed"),
+            JobScore.score >= row.match_min_score,
+        )
+        .order_by(JobScore.score.desc(), JobPosting.first_seen_at.desc())
+        .limit(200)
+    )
+    filters = await db.get(JobFilters, row.user_id)
+    employers, _ = employer_list(filters)
+    picked: list[tuple[JobPosting, int, float | None]] = []
+    for p, score in rows.all():
+        result = evaluate(p, filters)
+        if result.passed:
+            picked.append((p, int(score), result.distance_miles))
+    if not picked:
+        return None
+    shown = picked[:DIGEST_LIMIT]
+    sources = await _first_sources(db, row.user_id, [p.id for p, _, _ in shown])
+    return Section(
+        heading=f"New matches ({len(picked)})",
+        items=[
+            Item(
+                text=f"{score} · {_job(p)}",
+                detail=match_detail(
+                    p,
+                    distance,
+                    sources.get(p.id, ""),
+                    classify(p.company, p.description, employers).sector,
+                ),
+                link=_posting_link(settings, p),
+            )
+            for p, score, distance in shown
+        ],
+        more=len(picked) - len(shown),
+    )
+
+
+async def digest_closing(
     db: AsyncSession, user_id: uuid.UUID, today: date, settings: Settings
-) -> Message | None:
-    """What's overdue, due today, and due tomorrow. None when there's nothing to say."""
+) -> Section | None:
+    """Saved and tracked jobs that close within the week."""
+    postings = list(
+        await db.scalars(
+            select(JobPosting)
+            .where(
+                JobPosting.user_id == user_id,
+                JobPosting.status.in_(("saved", "tracked")),
+                JobPosting.closes_on.is_not(None),
+                JobPosting.closes_on >= today,
+                JobPosting.closes_on <= today + timedelta(days=DIGEST_CLOSING_DAYS),
+                JobPosting.freshness.is_distinct_from("closed"),
+            )
+            .order_by(JobPosting.closes_on, JobPosting.title)
+        )
+    )
+    if not postings:
+        return None
+
+    def when(d: date) -> str:
+        left = (d - today).days
+        if left == 0:
+            return "Closes today"
+        if left == 1:
+            return "Closes tomorrow"
+        return f"Closes {_day(d)} (in {left} days)"
+
+    shown = postings[:DIGEST_LIMIT]
+    return Section(
+        heading=f"Closing within {DIGEST_CLOSING_DAYS} days ({len(postings)})",
+        items=[
+            Item(text=_job(p), detail=when(p.closes_on), link=_posting_link(settings, p))
+            for p in shown
+            if p.closes_on is not None
+        ],
+        more=len(postings) - len(shown),
+    )
+
+
+async def digest_closed(
+    db: AsyncSession, user_id: uuid.UUID, since: datetime, settings: Settings
+) -> Section | None:
+    """Jobs found closed since yesterday (by the freshness checks)."""
+    postings = list(
+        await db.scalars(
+            select(JobPosting)
+            .where(
+                JobPosting.user_id == user_id,
+                JobPosting.status != "dismissed",
+                JobPosting.freshness == "closed",
+                JobPosting.closed_at >= since,
+            )
+            .order_by(JobPosting.closed_at.desc())
+        )
+    )
+    if not postings:
+        return None
+    shown = postings[:DIGEST_LIMIT]
+    return Section(
+        heading=f"No longer open ({len(postings)})",
+        items=[
+            Item(
+                text=_job(p),
+                detail=p.closed_reason + (" In your tracker." if p.status == "tracked" else ""),
+                link=_posting_link(settings, p),
+            )
+            for p in shown
+        ],
+        more=len(postings) - len(shown),
+    )
+
+
+async def digest_source_errors(
+    db: AsyncSession, user_id: uuid.UUID, settings: Settings
+) -> Section | None:
+    sources = list(
+        await db.scalars(
+            select(JobSource)
+            .where(
+                JobSource.user_id == user_id,
+                JobSource.enabled.is_(True),
+                JobSource.last_status == "error",
+            )
+            .order_by(JobSource.name)
+        )
+    )
+    if not sources:
+        return None
+    link = _link(settings, "/jobs/sources")
+    return Section(
+        heading=f"Sources with errors ({len(sources)})",
+        items=[Item(text=s.name, detail=s.last_error, link=link) for s in sources[:DIGEST_LIMIT]],
+        more=max(0, len(sources) - DIGEST_LIMIT),
+    )
+
+
+async def digest_agenda(db: AsyncSession, user_id: uuid.UUID, today: date) -> Section | None:
+    """What's overdue, due today, and due tomorrow in the tracker."""
     items = await agenda_items(db, user_id, until=today + timedelta(days=1))
     if not items:
         return None
     items.sort(key=lambda i: (i.due_on, i.due_time is None, i.due_time))
-    lines = []
+    entries = []
     for i in items[:20]:
         where = f" ({i.company})" if i.company and i.company not in i.title else ""
-        lines.append(f"{_when(i.due_on, today)}: {i.title}{where}")
-    if len(items) > 20:
-        lines.append(f"and {len(items) - 20} more")
-    overdue = sum(i.due_on < today for i in items)
-    title = f"CareerLine: {len(items)} thing{'s' if len(items) != 1 else ''} to do"
-    if overdue:
-        title += f" ({overdue} overdue)"
-    return Message(kind="digest", title=title, lines=lines, link=_link(settings, "/tracker/agenda"))
+        entries.append(Item(text=f"{_when(i.due_on, today)}: {i.title}{where}"))
+    return Section(heading=f"To do ({len(items)})", items=entries, more=max(0, len(items) - 20))
+
+
+async def build_digest(
+    db: AsyncSession,
+    row: NotificationSettings,
+    today: date,
+    settings: Settings,
+    now: datetime | None = None,
+    since: datetime | None = None,
+) -> Message | None:
+    """The morning digest: to-dos, new matches, jobs closing within a week, jobs that closed,
+    and sources with errors. None when there's nothing to say."""
+    now = now or datetime.now(UTC)
+    since = since or now - DIGEST_SINCE
+    user_id = row.user_id
+    agenda = await digest_agenda(db, user_id, today)
+    matches = await digest_matches(db, row, settings, since)
+    closing = await digest_closing(db, user_id, today, settings)
+    closed = await digest_closed(db, user_id, since, settings)
+    errors = await digest_source_errors(db, user_id, settings)
+    sections = [s for s in (agenda, matches, closing, closed, errors) if s is not None]
+    if not sections:
+        return None
+    parts = []
+    if agenda is not None:
+        n = len(agenda.items) + agenda.more
+        overdue = sum(i.text.startswith("Overdue") for i in agenda.items)
+        parts.append(_plural(n, "thing") + " to do" + (f" ({overdue} overdue)" if overdue else ""))
+    if matches is not None:
+        parts.append(_plural(len(matches.items) + matches.more, "new match", "new matches"))
+    if closing is not None:
+        parts.append(f"{len(closing.items) + closing.more} closing soon")
+    if closed is not None:
+        parts.append(f"{len(closed.items) + closed.more} closed")
+    if errors is not None:
+        parts.append(_plural(len(errors.items) + errors.more, "source error"))
+    link = _link(settings, "/tracker/agenda" if sections == [agenda] else "/jobs/matches")
+    return Message(
+        kind="digest", title="CareerLine: " + ", ".join(parts), link=link, sections=sections
+    )
 
 
 async def match_candidates(
@@ -201,19 +494,6 @@ async def match_candidates(
     return [(p, int(s)) for p, s in rows.all()]
 
 
-def _pay(p: JobPosting) -> str:
-    if p.pay_min_cents is None:
-        return ""
-    unit = "/hr" if p.pay_period == "hour" else "/yr"
-    lo = p.pay_min_cents / 100
-    hi = (p.pay_max_cents or p.pay_min_cents) / 100
-
-    def fmt(v: float) -> str:
-        return f"${v / 1000:.0f}k" if unit == "/yr" else f"${v:.0f}"
-
-    return f" \u00b7 {fmt(lo)}{'' if hi == lo else '-' + fmt(hi)}{unit}"
-
-
 async def build_matches(
     db: AsyncSession, row: NotificationSettings, settings: Settings, now: datetime
 ) -> tuple[Message | None, list[JobPosting]]:
@@ -225,25 +505,55 @@ async def build_matches(
     if not candidates:
         return None, []
     filters = await db.get(JobFilters, row.user_id)
-    picked = [(p, s) for p, s in candidates if evaluate(p, filters).passed][:MAX_MATCHES]
+    employers, _ = employer_list(filters)
+    picked = []
+    for p, s in candidates:
+        result = evaluate(p, filters)
+        if result.passed:
+            picked.append((p, s, result.distance_miles))
+    picked = picked[:MAX_MATCHES]
     considered = [p for p, _ in candidates]
     if not picked:
         return None, considered
-    lines = [
-        f"{s} \u00b7 {p.title}{' at ' + p.company if p.company else ''}"
-        f"{' (' + p.location + ')' if p.location else ''}{_pay(p)}"
-        for p, s in picked
-    ]
-    title = f"CareerLine: {len(picked)} new job match{'es' if len(picked) != 1 else ''}"
-    return Message(kind="matches", title=title, lines=lines, link=_link(settings, "/jobs")), (
-        considered
+    sources = await _first_sources(db, row.user_id, [p.id for p, _, _ in picked])
+    section = Section(
+        heading="New matches",
+        items=[
+            Item(
+                text=f"{s} · {_job(p)}",
+                detail=match_detail(
+                    p,
+                    distance,
+                    sources.get(p.id, ""),
+                    classify(p.company, p.description, employers).sector,
+                ),
+                link=_posting_link(settings, p),
+            )
+            for p, s, distance in picked
+        ],
     )
+    title = f"CareerLine: {len(picked)} new job match{'es' if len(picked) != 1 else ''}"
+    msg = Message(
+        kind="matches", title=title, sections=[section], link=_link(settings, "/jobs/matches")
+    )
+    return msg, considered
 
 
 def test_message(settings: Settings) -> Message:
     return Message(
         kind="test",
         title="CareerLine test notification",
-        lines=["Notifications are working. You'll get your digest and job matches here."],
+        lines=["Notifications are working. Your digest and job matches will look like this."],
+        sections=[
+            Section(
+                heading="New matches (example)",
+                items=[
+                    Item(
+                        text="92 · Example Analyst at Example City",
+                        detail="Tacoma, WA · $85k-$105k/yr · 4 mi away · via Example",
+                    )
+                ],
+            )
+        ],
         link=_link(settings, "/settings/notifications"),
     )

@@ -26,6 +26,8 @@ All settings come from environment variables prefixed with `CAREERLINE_` (or fro
 
 ### Email notifications (one SMTP server for the instance)
 
+Optional: each person can also enter their own mail server (Gmail, Outlook, Fastmail...) in Settings → Notifications, stored encrypted. These settings are the fallback for people who don't.
+
 | Variable | Default | Description |
 |---|---|---|
 | `CAREERLINE_SMTP_HOST` | *(unset)* | Mail server. Email notifications are offered only when this and `SMTP_FROM` are set. |

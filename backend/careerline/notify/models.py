@@ -17,13 +17,14 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from careerline.db import Base, UUIDPk
 from careerline.security import contexts
 
-KINDS = ("digest", "matches", "test")
+KINDS = ("digest", "matches", "closing", "test")
 CHANNELS = ("email", "ntfy", "webhook")
 WEBHOOK_KINDS = ("discord", "slack", "generic")
 
@@ -46,10 +47,17 @@ class NotificationSettings(Base):
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
 
     digest_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    digest_hour: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
+    digest_hour: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
     last_digest_on: Mapped[date | None] = mapped_column(Date)
+    # When the last scheduled digest went out: the next one covers what happened since.
+    last_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     matches_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     match_min_score: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
+    # Reminders 3 days and 1 day before a saved or tracked job's closing date.
+    closing_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+    last_closing_on: Mapped[date | None] = mapped_column(Date)
 
     email_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     email_to_enc: Mapped[str | None] = mapped_column(Text)
@@ -59,6 +67,9 @@ class NotificationSettings(Base):
     webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     webhook_kind: Mapped[str] = mapped_column(String(10), default="discord", nullable=False)
     webhook_url_enc: Mapped[str | None] = mapped_column(Text)
+    # The user's own mail server (host, port, security, username, password, from), as
+    # encrypted JSON. When unset, email goes through the instance's server, if it has one.
+    smtp_enc: Mapped[str | None] = mapped_column(Text)
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

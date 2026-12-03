@@ -202,7 +202,14 @@ async def test_filters(user_client: httpx.AsyncClient, settings: Settings) -> No
     )
     assert r.status_code == 200
     data = await _postings(c)
-    assert data["counts"] == {"matches": 1, "filtered": 2, "saved": 0, "dismissed": 0, "all": 3}
+    assert data["counts"] == {
+        "matches": 1,
+        "filtered": 2,
+        "saved": 0,
+        "closed": 0,
+        "dismissed": 0,
+        "all": 3,
+    }
     match = data["items"][0]
     assert match["title"] == "Security Engineer"
     assert match["filter"]["preferred"] is True and match["filter"]["pay_vs_target"] == "within"

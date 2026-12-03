@@ -1279,10 +1279,11 @@ for _kind in ("adzuna", "usajobs", "jsearch"):
     ADAPTERS[_kind] = replace(ADAPTERS[_kind], group="search")
 ADAPTERS["email_alerts"] = AdapterInfo(
     "email_alerts",
-    "Job alert emails (LinkedIn, Indeed, and more)",
-    "Reads the job-alert emails LinkedIn, Indeed, Glassdoor, ZipRecruiter, and Monster send "
-    "you, and adds every job in them. CareerLine never visits those sites; it only reads the "
-    "alert emails, read-only (nothing is marked read, moved, or deleted).",
+    "Job alert emails (LinkedIn, Indeed, GovernmentJobs, Workday, and more)",
+    "Reads the job-alert emails LinkedIn, Indeed, Glassdoor, ZipRecruiter, Monster, "
+    "GovernmentJobs (NEOGOV), Workday career sites, Microsoft Careers, and USAJOBS send you, "
+    "and adds every job in them. CareerLine never visits those sites; it only reads the alert "
+    "emails, read-only (nothing is marked read, moved, or deleted).",
     "https://www.rfc-editor.org/rfc/rfc9051",
     email_alerts.EmailAlertsConfig,
     email_alerts.EmailAlertsSecret,
@@ -1325,7 +1326,11 @@ ADAPTERS["email_alerts"] = AdapterInfo(
     group="inbox",
     min_interval_hours=2,
     how_to="1. On LinkedIn (and Indeed, etc.), save a job search and turn on email alerts "
-    "(daily). 2. Optional: make a Gmail filter that labels them 'Job alerts' and use that as "
+    "(daily). For city, county and state jobs, sign in at governmentjobs.com and set up job "
+    "alerts or Job Interest Cards for each agency. For Workday employers (Boeing, MultiCare, "
+    "Nordstrom...), create a candidate account on their careers site and turn on job alerts. "
+    "For federal jobs, save a USAJOBS search with email notifications. 2. Optional: make a "
+    "Gmail filter that labels them 'Job alerts' and use that as "
     "the folder. 3. Create an app password (Gmail: myaccount.google.com/apppasswords, needs "
     "2-step verification; Outlook: account.microsoft.com/security). 4. Enter it here. A "
     "separate mailbox just for alerts is the most private option.",

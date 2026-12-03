@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Alert emails from GovernmentJobs (NEOGOV), Workday career sites, Microsoft Careers, and USAJOBS.** The "Job alert emails" source can now read these too, so city, county, and state jobs (City of Tacoma, Pierce County, King County, State of Washington, and others on GovernmentJobs) and Workday employers (Boeing, MultiCare, Nordstrom, and others) come in without scraping sites that forbid it. Pay (monthly and biweekly converted to yearly), job type, and closing dates are read when the email lists them, and the jobs merge with the same job found by other sources.
+
+- **Is it still open?** Saved and tracked jobs are re-checked every 24 hours, and new jobs at or above your match threshold every 72 hours, where the site's robots.txt allows it. A job is marked closed when its page is gone (404/410), redirects to a general careers page, or says it's closed; the phrases are in a data file (`closed_markers.json`). Closed jobs get a **Closed** tab, and a tracked job's application gets a note instead of anything being deleted. Jobs on sites that forbid automated checks show "Not checked" with when they were last seen.
+- **Closing-soon reminders**: 3 days and 1 day before a saved or tracked job's closing date, at your digest hour in your time zone, on your notification channels. On by default; turn off in Settings → Notifications.
+
+- **Your own mail server for email notifications.** Settings → Notifications → Email now takes your own account (one-click settings for Gmail, Outlook.com, and Fastmail, or any SMTP server): server, port, STARTTLS or TLS, username, and app password, stored encrypted. The server's `CAREERLINE_SMTP_*` settings still work as the fallback. Emails are HTML (tables and inline styles, so they render in Gmail) with a plain-text copy.
+- **A fuller morning digest** (6am by default): new matches since yesterday with score, employer type, location, pay, distance, and source; saved jobs closing within 7 days; jobs that closed; sources with errors; and what's due. **Send today's digest now** sends it straight away on one channel so you can see how it looks.
+- **Self-hosted ntfy** is documented and tested: a home-lab address like `http://192.168.1.20:8080/topic` works for the server owner, and the token field also takes `username:password`.
+- **Employer types and job details in the score** (Jobs → Employers). Each job is tagged public, regulated, big tech, private, or staffing agency ("Contract via agency"), from your own employer list (seeded from your preferred companies), a built-in list (`employers.json`), the company name, or the posting text. Postings are also labeled contract / contract-to-hire / temporary / permanent, "or equivalent experience", eligible list, and the years of experience asked for (5+ is a stretch). Each has a weight you can change (public +10, regulated +6, agency −10 by default) that's added to the fit score, and the job's page shows how the score adds up ("+10 public employer", "−3 stretch: asks for 6+ years"). Changing the weights re-applies them to every job at once.
+
+### Changed
+- While the daily digest is on, closing-soon reminders are listed in it instead of sent as separate messages.
+- New notification settings default to a 6am digest.
+- Match alerts list each job's employer type, location, pay, distance, and source, and link to the job in CareerLine.
+- Alert emails in an unknown layout, broken, or too large are skipped and counted, and the count shows under the source instead of failing the run. Messages over 2 MB are never downloaded.
+
+### Upgrading
+- Two database migrations (0012 for freshness checks and closing reminders, 0013 for your own mail server and the score adjustments). They run automatically. Existing scores get their adjustments on the next scoring run, or straight away when you save Jobs → Employers.
+
+### Not added: a Workday career-site source
+Workday career sites allow crawling in robots.txt and publish sitemaps, but Workday's site terms forbid "data mining, robots or similar data gathering or extraction methods", and the career sites link no terms that clearly allow it. Workday employers are covered through their job-alert emails instead.
+
 ## [1.3.0] - 2026-11-15
 
 ### Added

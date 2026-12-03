@@ -8,12 +8,14 @@ import {
   MODE_LABEL,
   scoreTone,
   SHIFT_OPTIONS,
+  signed,
   useDiscoveryMutations,
   usePostings,
   type Posting,
   type View,
 } from "../../lib/discovery";
 import { formatDate, formatPay } from "../../lib/tracker";
+import { EmployersTab } from "./EmployersTab";
 import { FiltersTab } from "./FiltersTab";
 import { SourcesTab } from "./SourcesTab";
 
@@ -21,9 +23,11 @@ const TABS: { slug: string; label: string; view?: View }[] = [
   { slug: "matches", label: "Matches", view: "matches" },
   { slug: "saved", label: "Saved", view: "saved" },
   { slug: "filtered", label: "Filtered out", view: "filtered" },
+  { slug: "closed", label: "Closed", view: "closed" },
   { slug: "dismissed", label: "Dismissed", view: "dismissed" },
   { slug: "sources", label: "Sources" },
   { slug: "filters", label: "Filters" },
+  { slug: "employers", label: "Employers" },
 ];
 
 export function JobsPage() {
@@ -46,6 +50,7 @@ export function JobsPage() {
       {current.view ? <PostingsView view={current.view} /> : null}
       {current.slug === "sources" ? <SourcesTab /> : null}
       {current.slug === "filters" ? <FiltersTab /> : null}
+      {current.slug === "employers" ? <EmployersTab /> : null}
     </div>
   );
 }
@@ -64,7 +69,8 @@ function PostingsView({ view }: { view: View }) {
     <section className="stack" aria-label="Postings">
       <div className="row-between tab-toolbar">
         <p className="muted small">
-          {counts.matches} matching · {counts.saved} saved · {counts.filtered} filtered out · {counts.dismissed} dismissed
+          {counts.matches} matching · {counts.saved} saved · {counts.filtered} filtered out · {counts.closed} closed ·{" "}
+          {counts.dismissed} dismissed
         </p>
         {!importing ? <Button onClick={() => setImporting(true)}>Add a job</Button> : null}
       </div>
@@ -81,7 +87,9 @@ function PostingsView({ view }: { view: View }) {
               ? counts.all === 0
                 ? "No jobs yet. Add a source, or paste a job you found."
                 : "Nothing matches right now. Check Filtered out to see why."
-              : "Nothing here."}
+              : view === "closed"
+                ? "No closed jobs. Saved and tracked jobs are checked once a day, and strong new matches every three days."
+                : "Nothing here."}
           </p>
           {view === "matches" && counts.all === 0 ? (
             <Link className="btn btn-secondary" to="/jobs/sources">
@@ -100,12 +108,19 @@ function PostingsView({ view }: { view: View }) {
   );
 }
 
+/** "Fit 72, +10 public employer, -3 stretch" */
+export function scoreSummary(score: NonNullable<Posting["score"]>): string {
+  const parts = [`${score.method === "ai" ? "AI" : "Keyword"} fit ${score.base ?? score.score}`];
+  for (const a of score.adjustments ?? []) parts.push(`${signed(a.points)} ${a.label}`);
+  return `${parts.join(", ")}${score.stale ? " (your vault changed since)" : ""}`;
+}
+
 export function ScoreBadge({ score }: { score: Posting["score"] }) {
   if (!score) return null;
   return (
     <span
       className={`score score-${scoreTone(score.score)}`}
-      title={`${score.method === "ai" ? "AI" : "Keyword"} fit score${score.stale ? " (your vault changed since)" : ""}`}
+      title={scoreSummary(score)}
       aria-label={`Fit score ${score.score} out of 100`}
     >
       {score.score}
@@ -117,6 +132,40 @@ export function PayVsTarget({ value }: { value: Posting["filter"]["pay_vs_target
   if (!value) return null;
   const label = { above: "Above your target", within: "Around your target", below: "Below your target" }[value];
   return <span className={`badge ${value === "below" ? "badge-warn" : "badge-ok"}`}>{label}</span>;
+}
+
+/** What the last freshness check found, for jobs that are closed or couldn't be checked. */
+export function FreshnessNote({ posting: p }: { posting: Posting }) {
+  if (p.freshness === "closed") {
+    return (
+      <p className="small text-danger">
+        Looks closed{p.closed_at ? ` (checked ${formatDate(p.closed_at.slice(0, 10))})` : ""}. {p.closed_reason}
+      </p>
+    );
+  }
+  if (p.freshness === "unverified") {
+    return (
+      <p className="muted small">
+        Not checked: this site doesn't allow automated checks. Last seen by a source or alert email{" "}
+        {formatDate(p.last_seen_at.slice(0, 10))}.
+      </p>
+    );
+  }
+  return null;
+}
+
+/** What was found about the posting: employer type, contract, years asked... */
+export function PostingLabels({ labels }: { labels: Posting["labels"] | undefined }) {
+  if (!labels?.length) return null;
+  return (
+    <ul className="label-list" aria-label="About this job">
+      {labels.map((l) => (
+        <li key={l.key} className={`badge${l.tone === "good" ? " badge-ok" : l.tone === "warn" ? " badge-warn" : ""}`} title={l.why || undefined}>
+          {l.text}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function postingFacts(p: Posting): string[] {
@@ -145,13 +194,17 @@ function PostingCard({ posting: p }: { posting: Posting }) {
             {p.filter.preferred ? <span className="badge badge-ok">Preferred company</span> : null}
             <PayVsTarget value={p.filter.pay_vs_target} />
             {p.status === "tracked" ? <span className="badge">In tracker</span> : null}
+            {p.freshness === "closed" ? <span className="badge badge-warn">Closed</span> : null}
           </div>
           <p className="muted small">{postingFacts(p).join(" · ")}</p>
+          <PostingLabels labels={p.labels} />
           {p.filter.reasons.length ? <p className="small text-danger">{p.filter.reasons.join(" ")}</p> : null}
+          <FreshnessNote posting={p} />
           {p.score?.summary ? <p className="small">{p.score.summary}</p> : null}
           <p className="muted small">
             {p.sources.join(", ")}
             {p.posted_at ? ` · posted ${formatDate(p.posted_at.slice(0, 10))}` : ""}
+            {p.closes_on ? ` · closes ${formatDate(p.closes_on)}` : ""}
           </p>
         </div>
         <div className="entry-actions posting-actions">

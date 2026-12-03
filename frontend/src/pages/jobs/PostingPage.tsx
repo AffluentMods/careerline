@@ -5,7 +5,8 @@ import { errorMessage } from "../../lib/api";
 import { useAiMutations, useAiSettings } from "../../lib/ai";
 import { useDiscoveryMutations, usePosting, type PostingDetail } from "../../lib/discovery";
 import { formatDate } from "../../lib/tracker";
-import { PayVsTarget, postingFacts, ScoreBadge } from "./JobsPage";
+import { signed, type ScoreDetail } from "../../lib/discovery";
+import { FreshnessNote, PayVsTarget, postingFacts, PostingLabels, ScoreBadge } from "./JobsPage";
 import { PostingExtras } from "./PostingExtras";
 import { webHref } from "../../lib/links";
 
@@ -68,7 +69,10 @@ function PostingView({ p }: { p: PostingDetail }) {
             <PayVsTarget value={p.filter.pay_vs_target} />
             {p.filter.preferred ? <span className="badge badge-ok">Preferred company</span> : null}
             {p.closes_on ? <span className="badge">Closes {formatDate(p.closes_on)}</span> : null}
+            {p.freshness === "closed" ? <span className="badge badge-warn">Closed</span> : null}
           </div>
+          <PostingLabels labels={p.labels} />
+          <FreshnessNote posting={p} />
         </div>
         <div className="row">
           {p.application_id ? (
@@ -119,6 +123,7 @@ function PostingView({ p }: { p: PostingDetail }) {
             >
               {sd.stale ? <Notice tone="info">Your vault changed since this was scored. It will be rescored shortly.</Notice> : null}
               {sd.summary ? <p>{sd.summary}</p> : null}
+              <ScoreBreakdown sd={sd} />
               {sd.matched.length ? (
                 <div className="stack-sm">
                   <h3 className="section-title">Matched</h3>
@@ -185,6 +190,37 @@ function PostingView({ p }: { p: PostingDetail }) {
           </Card>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Fit score plus each adjustment (employer type, contract, years asked...) = the score. */
+function ScoreBreakdown({ sd }: { sd: ScoreDetail }) {
+  if (!sd.adjustments?.length) return null;
+  return (
+    <div className="stack-sm">
+      <h3 className="section-title">How the score adds up</h3>
+      <table className="score-breakdown">
+        <tbody>
+          <tr>
+            <th scope="row">Fit with your verified vault</th>
+            <td>{sd.base_score}</td>
+          </tr>
+          {sd.adjustments.map((a) => (
+            <tr key={a.key}>
+              <th scope="row">{a.label.charAt(0).toUpperCase() + a.label.slice(1)}</th>
+              <td className={a.points > 0 ? "text-ok" : "text-danger"}>{signed(a.points)}</td>
+            </tr>
+          ))}
+          <tr className="score-total">
+            <th scope="row">Score{sd.base_score + sd.adjustments.reduce((n, a) => n + a.points, 0) !== sd.score ? " (kept between 0 and 100)" : ""}</th>
+            <td>{sd.score}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="muted small">
+        <Link to="/jobs/employers">Change how employer type and job details count</Link>
+      </p>
     </div>
   );
 }

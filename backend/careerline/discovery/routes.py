@@ -18,6 +18,15 @@ from careerline import audit
 from careerline.ai.scoring import score_detail, scores_for
 from careerline.auth.sessions import DB, CipherDep, CurrentUser, csrf_protect, utcnow
 from careerline.discovery.adapters import ADAPTERS
+from careerline.discovery.employers import (
+    DEFAULT_WEIGHTS,
+    assess,
+    builtin_count,
+    classify,
+    employer_list,
+    refresh_adjustments,
+    weights_of,
+)
 from careerline.discovery.models import (
     JobFilters,
     JobPosting,
@@ -29,14 +38,20 @@ from careerline.discovery.normalize import fingerprint
 from careerline.discovery.page_import import ImportRefused, from_text, import_url
 from careerline.discovery.schemas import (
     AdapterOut,
+    ClassifyIn,
+    ClassifyOut,
+    EmployerEntry,
     FilterOut,
     FiltersIn,
     FiltersOut,
     ImportIn,
+    LabelOut,
     PostingDetail,
     PostingList,
     PostingPatch,
     PostingSummary,
+    ScoringIn,
+    ScoringOut,
     SightingOut,
     SourceIn,
     SourceOut,
@@ -317,6 +332,10 @@ def _summary(
         "last_seen_at": p.last_seen_at,
         "status": p.status,
         "application_id": p.application_id,
+        "freshness": p.freshness,
+        "checked_at": p.checked_at,
+        "closed_at": p.closed_at,
+        "closed_reason": p.closed_reason,
         "sources": list(dict.fromkeys(s.source_label for s in sightings if s.source_label)),
         "filter": FilterOut(
             passed=r.passed,
@@ -328,7 +347,17 @@ def _summary(
     }
 
 
+def _labels(p: JobPosting, employers: list[dict[str, str]]) -> dict[str, Any]:
+    a = assess(p, employers)
+    return {
+        "sector": a.sector.sector,
+        "labels": [LabelOut(key=x.key, text=x.text, tone=x.tone, why=x.why) for x in a.labels],
+    }
+
+
 def _view_of(p: JobPosting, passed: bool) -> str:
+    if p.freshness == "closed" and p.status != "dismissed":
+        return "closed"
     if p.status in ("saved", "tracked"):
         return "saved"
     if p.status == "dismissed":
@@ -341,7 +370,7 @@ async def list_postings(
     request: Request,
     auth: CurrentUser,
     db: DB,
-    view: str = Query(default="matches", pattern="^(matches|filtered|saved|dismissed|all)$"),
+    view: str = Query(default="matches", pattern="^(matches|filtered|saved|closed|dismissed|all)$"),
     q: str | None = Query(default=None, max_length=200),
 ) -> PostingList:
     uid = auth.user.id
@@ -356,7 +385,16 @@ async def list_postings(
     )
     sightings = await _sources_by_posting(db, uid, [p.id for p in postings])
     scores = await scores_for(db, uid, [p.id for p in postings])
-    counts = {"matches": 0, "filtered": 0, "saved": 0, "dismissed": 0, "all": len(postings)}
+    employers, _ = employer_list(filters)
+    by_id: dict[uuid.UUID, JobPosting] = {}
+    counts = {
+        "matches": 0,
+        "filtered": 0,
+        "saved": 0,
+        "closed": 0,
+        "dismissed": 0,
+        "all": len(postings),
+    }
     items: list[PostingSummary] = []
     needle = (q or "").strip().casefold()
     for p in postings:
@@ -368,6 +406,7 @@ async def list_postings(
         if needle and not any(needle in s.casefold() for s in (p.title, p.company, p.location)):
             continue
         items.append(PostingSummary(**data, score=scores.get(p.id)))
+        by_id[p.id] = p
     if view == "matches":
         items.sort(
             key=lambda i: (
@@ -376,7 +415,11 @@ async def list_postings(
                 -(i.first_seen_at.timestamp()),
             )
         )
-    return PostingList(items=items[:MAX_LISTED], counts=counts)
+    shown = items[:MAX_LISTED]
+    for item in shown:  # labels only for what's returned: they read the description
+        for key, value in _labels(by_id[item.id], employers).items():
+            setattr(item, key, value)
+    return PostingList(items=shown, counts=counts)
 
 
 async def posting_detail(
@@ -385,8 +428,10 @@ async def posting_detail(
     filters = await db.get(JobFilters, uid)
     sightings = (await _sources_by_posting(db, uid, [p.id]))[p.id]
     scores = await scores_for(db, uid, [p.id])
+    employers, _ = employer_list(filters)
     return PostingDetail(
         **_summary(p, sightings, filters),
+        **_labels(p, employers),
         score=scores.get(p.id),
         description=p.description,
         sightings=[
@@ -509,3 +554,57 @@ async def put_filters(body: FiltersIn, auth: CurrentUser, db: DB) -> FiltersOut:
         setattr(row, key, value)
     await db.commit()
     return FiltersOut(**body.model_dump())
+
+
+# --- scoring preferences --------------------------------------------------------------------
+
+
+async def _scoring_out(db: AsyncSession, uid: uuid.UUID) -> ScoringOut:
+    filters = await db.get(JobFilters, uid)
+    employers, seeded = employer_list(filters)
+    return ScoringOut(
+        weights=weights_of(filters),
+        defaults=dict(DEFAULT_WEIGHTS),
+        employers=[EmployerEntry(name=e["name"], sector=e["sector"]) for e in employers],
+        seeded=seeded,
+        builtin_count=builtin_count(),
+    )
+
+
+@router.get("/scoring")
+async def get_scoring(auth: CurrentUser, db: DB) -> ScoringOut:
+    return await _scoring_out(db, auth.user.id)
+
+
+@router.put("/scoring")
+async def put_scoring(body: ScoringIn, request: Request, auth: CurrentUser, db: DB) -> ScoringOut:
+    """Save the sector and label weights and the employer list, then re-apply them to every
+    stored score (no rescoring needed)."""
+    uid = auth.user.id
+    row = await db.get(JobFilters, uid)
+    if row is None:
+        row = JobFilters(user_id=uid)
+        db.add(row)
+    row.score_weights = {k: int(v) for k, v in body.weights.items()}
+    seen: set[str] = set()
+    employers = []
+    for e in body.employers:
+        key = " ".join(e.name.lower().split())
+        if key not in seen:
+            seen.add(key)
+            employers.append({"name": e.name, "sector": e.sector})
+    row.employer_sectors = employers
+    await db.flush()
+    await refresh_adjustments(db, uid)
+    audit.record(db, request, "discovery.scoring_updated", uid)
+    await db.commit()
+    return await _scoring_out(db, uid)
+
+
+@router.post("/scoring/classify")
+async def classify_employer(body: ClassifyIn, auth: CurrentUser, db: DB) -> ClassifyOut:
+    """Which sector a company name gets, and why. For checking the list."""
+    filters = await db.get(JobFilters, auth.user.id)
+    employers, _ = employer_list(filters)
+    guess = classify(body.name, "", employers)
+    return ClassifyOut(sector=guess.sector, source=guess.source, why=guess.why)
