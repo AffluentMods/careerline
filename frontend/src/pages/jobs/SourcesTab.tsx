@@ -136,8 +136,10 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
     e.preventDefault();
     setError(null);
     const secretPayload = toPayload(adapter.secret_fields, secret);
+    // A new source still named after its type takes the company name, if one was given.
+    const company = typeof config.company === "string" ? config.company.trim() : "";
     const body: Record<string, unknown> = {
-      name: name.trim(),
+      name: !source && name.trim() === adapter.label && company ? company.slice(0, 100) : name.trim(),
       interval_hours: Number(interval) || 12,
       config: toPayload(adapter.config_fields, config),
     };

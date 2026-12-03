@@ -1352,8 +1352,10 @@ ADAPTERS["workday"] = AdapterInfo(
     "One employer's Workday career site, read the way search engines read it: the sitemap "
     "the site publishes, and the job details on each matching job page, only where the "
     "site's robots.txt allows. At most 25 new job pages per run, one at a time; jobs already "
-    "found are never opened again. Workday's website terms discourage automated reading, so "
-    "alert emails stay the safest way to follow Workday employers.",
+    "found are never opened again. A Workday sitemap lists the employer's 100 newest jobs, so "
+    "this catches new postings as they appear, not every opening. Workday's website terms "
+    "discourage automated reading, so alert emails stay the safest and most complete way to "
+    "follow Workday employers.",
     "https://www.workday.com/en-us/legal/site-terms.html",
     workday.WorkdayConfig,
     NoSecret,

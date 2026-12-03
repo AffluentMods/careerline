@@ -72,6 +72,8 @@ ANALYST_LD = {
 @pytest.fixture(autouse=True)
 def no_pause(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(workday, "PAUSE_SECONDS", 0)
+    monkeypatch.setattr(workday, "RETRY_WAIT", 0)
+    monkeypatch.setattr(workday, "MAX_RETRY_WAIT", 0)
     yield
 
 
@@ -302,3 +304,37 @@ async def test_workday_source_end_to_end(user_client: httpx.AsyncClient, setting
     source = next(s for s in (await c.get("/api/v1/discovery/sources")).json() if s["id"] == sid)
     assert source["last_status"] == "ok" and source["last_found"] == 2 and source["last_new"] == 0
     assert "workday" in ADAPTERS
+
+
+async def test_slow_down_is_honored() -> None:
+    """429 once: wait and retry. 429 again: a clear message, no hammering."""
+    web = site({f"{HOST}/External/siteMap.xml": (429, "slow down", {"retry-after": "5"})})
+    with pytest.raises(SourceError, match="slow down"):
+        await run_adapter(web.fetcher(), "workday", {"url": SITE_URL}, {})
+    assert [r.url.path for r in web.requests].count("/External/siteMap.xml") == 2
+
+    # A 429 on a job page stops opening pages for this run but keeps what was read.
+    web = site(
+        {
+            f"{HOST}/External/job/Tacoma-WA/Senior-Financial-Analyst_R1003": (429, "slow", {}),
+        }
+    )
+    out = await run_adapter(web.fetcher(), "workday", {"url": SITE_URL, "keywords": "analyst"}, {})
+    assert [p.external_id for p in out] == ["R1001"]
+
+
+async def test_retry_after_once_then_success() -> None:
+    calls = {"n": 0}
+    web = site()
+    original = web.handler
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("siteMap.xml") and calls["n"] == 0:
+            calls["n"] += 1
+            web.requests.append(request)
+            return httpx.Response(429, text="slow down")
+        return original(request)
+
+    web.handler = flaky  # type: ignore[method-assign]
+    out = await run_adapter(web.fetcher(), "workday", {"url": SITE_URL, "keywords": "analyst"}, {})
+    assert {p.external_id for p in out} == {"R1001", "R1003"}

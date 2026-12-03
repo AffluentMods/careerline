@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Workday career sites: when a site answers "slow down" (HTTP 429), CareerLine waits (as long as the site asks, up to a minute) and tries once more, and stops opening job pages for that run instead of failing the source. Sources added at the same moment no longer fail together.
+- A new source left with its default name ("Workday career site (Boeing, MultiCare...)", "Greenhouse job board"...) is named after the company you enter.
+
+### Changed
+- The Workday source says what it can see: a Workday sitemap lists the employer's 100 newest jobs, so it catches new postings as they appear, not every opening.
+
 ## [1.4.0] - 2026-12-03
 
 ### Added

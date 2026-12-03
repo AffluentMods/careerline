@@ -33,10 +33,15 @@ from careerline.discovery.normalize import (
     html_to_text,
     parse_datetime,
 )
-from careerline.net import FetchError, SafeFetcher, robots_checker
+from careerline.net import FetchError, FetchResult, SafeFetcher, robots_checker
 
 PAGES_PER_RUN = 25
 PAUSE_SECONDS = 1.0
+# When the site answers 429 (slow down): wait this long, or what Retry-After asks (at most
+# MAX_RETRY_WAIT), then try once more.
+RETRY_WAIT = 20.0
+MAX_RETRY_WAIT = 60.0
+SLOW_DOWN = "The career site asked CareerLine to slow down. It will try again at the next run."
 MAX_SITEMAP_BYTES = 5_000_000
 MAX_PAGE_BYTES = 3_000_000
 MAX_JOBS = 2_000
@@ -271,6 +276,26 @@ def from_page(
     ).finish()
 
 
+class _SlowDown(Exception):
+    pass
+
+
+async def _get(f: SafeFetcher, url: str, **kw: Any) -> FetchResult:
+    """GET, honoring 429 once: wait (Retry-After, capped) and retry; a second 429 stops."""
+    result = await f.get(url, **kw)
+    if result.status != 429:
+        return result
+    try:
+        wait = float(result.headers.get("retry-after", "") or RETRY_WAIT)
+    except ValueError:
+        wait = RETRY_WAIT
+    await asyncio.sleep(max(0.0, min(wait, MAX_RETRY_WAIT)))
+    result = await f.get(url, **kw)
+    if result.status == 429:
+        raise _SlowDown
+    return result
+
+
 async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list[NormalizedPosting]:
     assert isinstance(config, WorkdayConfig)  # noqa: S101
     origin, site = site_url(config.url)
@@ -278,7 +303,10 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
     sitemap = f"{origin}/{site}/siteMap.xml"
     if not allowed(sitemap):
         raise SourceProblem("This career site's robots.txt doesn't allow reading its sitemap.")
-    result = await f.get(sitemap, max_bytes=MAX_SITEMAP_BYTES)
+    try:
+        result = await _get(f, sitemap, max_bytes=MAX_SITEMAP_BYTES)
+    except _SlowDown:
+        raise SourceProblem(SLOW_DOWN) from None
     if result.status == 404:
         raise SourceProblem("This career site has no sitemap. Check the address.")
     if result.status != 200:
@@ -287,7 +315,10 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
         pages, children = _locs(result.body)
         for child in children[:5]:
             if urlsplit(child).netloc == urlsplit(origin).netloc and allowed(child):
-                sub = await f.get(child, max_bytes=MAX_SITEMAP_BYTES)
+                try:
+                    sub = await _get(f, child, max_bytes=MAX_SITEMAP_BYTES)
+                except _SlowDown:
+                    break
                 if sub.status == 200:
                     pages += _locs(sub.body)[0]
     except (SafeET.ParseError, DefusedXmlException, ValueError):
@@ -324,7 +355,9 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
         if n and PAUSE_SECONDS:
             await asyncio.sleep(PAUSE_SECONDS)
         try:
-            page = await f.get(url, max_bytes=MAX_PAGE_BYTES, headers={"Accept": "text/html"})
+            page = await _get(f, url, max_bytes=MAX_PAGE_BYTES, headers={"Accept": "text/html"})
+        except _SlowDown:
+            break  # keep what we have; the rest waits for the next run
         except FetchError:
             continue
         if page.status != 200:
