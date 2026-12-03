@@ -18,7 +18,7 @@ from urllib.parse import quote
 import defusedxml.ElementTree as SafeET
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from careerline.discovery import email_alerts
+from careerline.discovery import email_alerts, workday
 from careerline.discovery.normalize import (
     NormalizedPosting,
     clip,
@@ -1334,6 +1334,50 @@ ADAPTERS["email_alerts"] = AdapterInfo(
     "the folder. 3. Create an app password (Gmail: myaccount.google.com/apppasswords, needs "
     "2-step verification; Outlook: account.microsoft.com/security). 4. Enter it here. A "
     "separate mailbox just for alerts is the most private option.",
+)
+
+
+async def _fetch_workday(
+    f: SafeFetcher, config: BaseModel, secret: BaseModel
+) -> list[NormalizedPosting]:
+    try:
+        return await workday.fetch_workday(f, config, secret)
+    except workday.SourceProblem as exc:
+        raise SourceError(str(exc)) from None
+
+
+ADAPTERS["workday"] = AdapterInfo(
+    "workday",
+    "Workday career site (Boeing, MultiCare, Nordstrom...)",
+    "One employer's Workday career site, read the way search engines read it: the sitemap "
+    "the site publishes, and the job details on each matching job page, only where the "
+    "site's robots.txt allows. At most 25 new job pages per run, one at a time; jobs already "
+    "found are never opened again. Workday's website terms discourage automated reading, so "
+    "alert emails stay the safest way to follow Workday employers.",
+    "https://www.workday.com/en-us/legal/site-terms.html",
+    workday.WorkdayConfig,
+    NoSecret,
+    _fetch_workday,
+    [
+        {
+            "name": "url",
+            "label": "Career site address",
+            "required": True,
+            "hint": "Like https://multicare.wd1.myworkdayjobs.com/multicare",
+        },
+        {"name": "company", "label": "Company name", "hint": "Shown on each job, like MultiCare"},
+        {
+            "name": "keywords",
+            "label": "Title keywords",
+            "hint": "Comma-separated, like analyst, budget. Only matching jobs are opened. "
+            "Empty opens every job, 25 per run.",
+        },
+        {"name": "location", "label": "Location contains (optional)", "hint": "Like Tacoma"},
+    ],
+    group="company",
+    min_interval_hours=12,
+    how_to="Open the employer's job search page. If the address looks like "
+    "https://acme.wd5.myworkdayjobs.com/en-US/External_Careers, paste it as is.",
 )
 ADAPTERS["adzuna"] = replace(
     ADAPTERS["adzuna"],

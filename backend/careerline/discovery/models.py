@@ -49,6 +49,7 @@ SOURCE_KINDS = (
     "arbeitnow",
     "hn_hiring",
     "email_alerts",
+    "workday",
 )
 POSTING_STATUSES = ("new", "saved", "dismissed", "tracked")
 # Result of the last freshness check. NULL = not checked yet.

@@ -25,6 +25,7 @@ Open **Jobs** → **Sources** and add where to look. The add-source screen group
 | Arbeitnow (Germany and Europe) | Nothing. Keywords and a city to filter by. |
 | RSS or Atom feed | The feed address. |
 | Remotive, Remote OK, Himalayas, Jobicy (remote jobs) | Nothing. Your keywords. These boards ask to be checked at most a few times a day, so the shortest interval is 6 hours. |
+| **Workday career site** (Boeing, MultiCare, Nordstrom... one employer each) | The career site's address, like `https://multicare.wd1.myworkdayjobs.com/multicare`, and title keywords. CareerLine reads only the sitemap the site publishes and the job details on matching job pages, where robots.txt allows: at most 25 new pages per run, every 12 hours at most, and never a job it already has. Workday's own website terms discourage automated reading, so alert emails (above) remain the safest way to follow Workday employers; this source is there if you choose it. |
 | Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, Personio (one company each) | The company's board name, from its careers page address. No key. |
 | Hacker News "Who is hiring?" | Your keywords. Reads this month's thread of jobs posted by founders and hiring managers. |
 

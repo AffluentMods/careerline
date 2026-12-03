@@ -28,6 +28,7 @@ SourceKind = Literal[
     "arbeitnow",
     "hn_hiring",
     "email_alerts",
+    "workday",
 ]
 Shift = Literal["day", "early", "evening", "night", "weekend", "rotating", "on_call"]
 Clearance = Literal["none", "public_trust", "secret", "top_secret"]

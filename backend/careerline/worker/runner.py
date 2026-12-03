@@ -18,8 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from careerline.config import Settings
+from careerline.discovery import workday
 from careerline.discovery.adapters import SourceError, run_adapter
-from careerline.discovery.models import JobSource, QueuedJob
+from careerline.discovery.models import JobSource, PostingSighting, QueuedJob
 from careerline.discovery.service import prune_old_postings, store_postings
 from careerline.net import SafeFetcher
 from careerline.security import contexts
@@ -121,11 +122,22 @@ async def fetch_source(ctx: WorkerContext, job: QueuedJob) -> None:
         if source is None or not source.enabled:
             return
         kind, config, secret = source.kind, dict(source.config), _secret(ctx, source)
+        known = frozenset(
+            await db.scalars(
+                select(PostingSighting.external_id).where(
+                    PostingSighting.user_id == source.user_id,
+                    PostingSighting.source_id == source.id,
+                )
+            )
+        )
+    token = workday.KNOWN_IDS.set(known)
     try:
         postings = await run_adapter(ctx.fetcher_factory(), kind, config, secret)
         error = ""
     except SourceError as exc:
         postings, error = [], str(exc)
+    finally:
+        workday.KNOWN_IDS.reset(token)
     async with ctx.sessionmaker() as db:
         source = await db.get(JobSource, source_id)
         if source is None:

@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
-import urllib.robotparser
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -25,7 +24,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from careerline import __version__
+from careerline import __version__, robots
 
 USER_AGENT = f"CareerLine/{__version__} (self-hosted job search assistant)"
 ROBOTS_AGENT = "CareerLineBot"
@@ -223,6 +222,26 @@ def fetcher_factory(settings: Any) -> Callable[[], SafeFetcher]:
     return lambda: SafeFetcher(allow_private=settings.outbound_allow_private)
 
 
+async def robots_checker(
+    fetcher: SafeFetcher, url: str, agent: str = ROBOTS_AGENT
+) -> Callable[[str], bool]:
+    """Fetch a site's robots.txt once and return a check for URLs on that site, for adapters
+    that read many pages from one site. Same rules as :func:`robots_allows`."""
+    parts = urlsplit(url)
+    origin = (parts.scheme, parts.netloc)
+    robots_url = urlunsplit((*origin, "/robots.txt", "", ""))
+    try:
+        result = await fetcher.get(robots_url, max_bytes=500_000)
+    except FetchError:
+        return lambda _url: False
+    if 400 <= result.status < 500:
+        return lambda u: (urlsplit(u).scheme, urlsplit(u).netloc) == origin
+    if result.status >= 300:
+        return lambda _url: False
+    rules = robots.parse(result.text())
+    return lambda u: (urlsplit(u).scheme, urlsplit(u).netloc) == origin and rules.allows(agent, u)
+
+
 async def robots_allows(fetcher: SafeFetcher, url: str, agent: str = ROBOTS_AGENT) -> bool:
     """RFC 9309: 4xx (or missing) robots.txt means allowed; 5xx or unreachable means disallowed."""
     parts = urlsplit(url)
@@ -235,6 +254,5 @@ async def robots_allows(fetcher: SafeFetcher, url: str, agent: str = ROBOTS_AGEN
         return True
     if result.status >= 500 or result.status >= 300:
         return False
-    parser = urllib.robotparser.RobotFileParser()
-    parser.parse(result.text().splitlines())
-    return parser.can_fetch(agent, url)
+    # RFC 9309 rules: the most specific path wins (urllib.robotparser uses file order).
+    return robots.parse(result.text()).allows(agent, url)
