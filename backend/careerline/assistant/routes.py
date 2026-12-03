@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,8 +32,15 @@ from careerline.config import Settings
 from careerline.discovery.models import JobPosting
 from careerline.errors import ApiError
 from careerline.security.crypto import FieldCipher
+from careerline.security.ratelimit import check_and_hit
 from careerline.tracker.models import Application
+from careerline.vault.importer.extract import extract_text
+from careerline.vault.importer.guards import RejectedFile, check_type, clean_filename
 from careerline.vault.schemas import Strict
+
+ASSISTANT_EXTRACT_PATH = "/api/v1/assistant/extract"
+EXTRACTS_PER_HOUR = 30
+TEXT_MIMES = {"text/plain": "txt", "text/markdown": "md"}
 
 router = APIRouter(prefix="/api/v1", tags=["assistant"], dependencies=[Depends(csrf_protect)])
 
@@ -61,9 +69,28 @@ async def _owned(db: AsyncSession, model: Any, uid: uuid.UUID, row_id: uuid.UUID
 # --- assistant ---------------------------------------------------------------------------------
 
 
+class AttachmentIn(Strict):
+    filename: str = Field(min_length=1, max_length=160)
+    text: str = Field(min_length=1, max_length=chat.MAX_ATTACHMENT_CHARS)
+
+
 class MessageIn(Strict):
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(default="", max_length=32_000)
+    attachments: list[AttachmentIn] = Field(default_factory=list, max_length=5)
     today: date | None = None
+
+    @model_validator(mode="after")
+    def _non_empty(self) -> MessageIn:
+        if not self.text.strip() and not self.attachments:
+            raise ValueError("Write a message or attach a file.")
+        return self
+
+
+class ExtractedFileOut(BaseModel):
+    filename: str
+    text: str
+    char_count: int
+    truncated: bool
 
 
 class DecisionIn(Strict):
@@ -145,6 +172,49 @@ async def delete_conversation(conv_id: uuid.UUID, auth: CurrentUser, db: DB) -> 
     return Response(status_code=204)
 
 
+@router.post("/assistant/extract")
+async def extract_attachment(
+    request: Request,
+    auth: CurrentUser,
+    db: DB,
+    x_filename: str | None = Header(default=None, max_length=1000),
+) -> ExtractedFileOut:
+    uid = auth.user.id
+    await check_and_hit(db, f"assistant_extract:{uid}", EXTRACTS_PER_HOUR, timedelta(hours=1))
+    await db.commit()
+
+    data = await request.body()
+    if not data:
+        raise ApiError(422, "empty_file", "The file is empty.")
+    declared = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    raw_name = unquote(x_filename) if x_filename else None
+
+    if declared in TEXT_MIMES:
+        if b"\x00" in data[:4096]:
+            raise ApiError(
+                415, "unsupported_file", "Upload a PDF, Word (.docx), text (.txt), or Markdown (.md) file."
+            )
+        ext = TEXT_MIMES[declared]
+        filename = clean_filename(raw_name, ext)
+        text = data.decode("utf-8", errors="replace").strip()
+    else:
+        try:
+            kind = check_type(data, declared)
+            text = (await extract_text(data, kind)).strip()
+        except RejectedFile as exc:
+            raise ApiError(exc.status, exc.code, exc.message) from None
+        filename = clean_filename(raw_name, kind)
+
+    if not text:
+        raise ApiError(422, "empty_file", "No readable text was found in this file.")
+    truncated = len(text) > chat.MAX_ATTACHMENT_CHARS
+    if truncated:
+        text = text[: chat.MAX_ATTACHMENT_CHARS]
+    return ExtractedFileOut(
+        filename=filename, text=text, char_count=len(text), truncated=truncated
+    )
+
+
 @router.post("/assistant/conversations/{conv_id}/messages")
 async def send_message(
     conv_id: uuid.UUID,
@@ -174,8 +244,11 @@ async def send_message(
     if pending:
         raise ApiError(409, "pending_actions", "Confirm or reject the proposed changes first.")
     ai = await _ai(db, uid, cipher, settings)
+    files = [chat.Attachment(filename=a.filename, text=a.text) for a in body.attachments]
     try:
-        await chat.send(db, ai, conv, body.text.strip(), body.today or datetime.now(UTC).date())
+        await chat.send(
+            db, ai, conv, body.text.strip(), body.today or datetime.now(UTC).date(), files
+        )
     except AiError as exc:
         await db.rollback()
         raise to_api_error(exc) from None

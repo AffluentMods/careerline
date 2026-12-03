@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Assistant conversations and interview prep. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
+import { api, ApiError, apiUpload } from "./api";
 import { localToday } from "./tracker";
+
+export interface ChatAttachment {
+  filename: string;
+  text: string;
+  char_count?: number;
+  truncated?: boolean;
+}
 
 export interface ChatItem {
   id: string;
   role: "user" | "assistant" | "action" | "tool";
   text: string;
+  attachments?: string[];
   status?: "pending" | "confirmed" | "rejected" | "failed";
   result?: string;
   tool?: string;
@@ -97,6 +105,18 @@ export function useConversation(id: string | undefined) {
   });
 }
 
+export const CHAT_UPLOAD_TYPES: Record<string, string> = {
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  txt: "text/plain",
+  md: "text/markdown",
+};
+
+export function chatUploadType(file: Pick<File, "name" | "type">): string | null {
+  const ext = file.name.toLowerCase().split(".").pop() ?? "";
+  return CHAT_UPLOAD_TYPES[ext] ?? null;
+}
+
 export function useAssistantMutations() {
   const qc = useQueryClient();
   const store = (c: ConversationDetail) => {
@@ -108,9 +128,25 @@ export function useAssistantMutations() {
       mutationFn: () => api<ConversationDetail>("/assistant/conversations", { method: "POST" }),
       onSuccess: store,
     }),
+    extract: useMutation({
+      mutationFn: (file: File) => {
+        const type = chatUploadType(file);
+        if (!type) {
+          throw new ApiError(415, "unsupported_file", "Upload a PDF, Word (.docx), text (.txt), or Markdown (.md) file.");
+        }
+        return apiUpload<ChatAttachment>("/assistant/extract", file, type, file.name);
+      },
+    }),
     send: useMutation({
-      mutationFn: ({ id, text }: { id: string; text: string }) =>
-        api<ConversationDetail>(`/assistant/conversations/${id}/messages`, { method: "POST", body: { text, today: localToday() } }),
+      mutationFn: ({ id, text, attachments }: { id: string; text: string; attachments?: ChatAttachment[] }) =>
+        api<ConversationDetail>(`/assistant/conversations/${id}/messages`, {
+          method: "POST",
+          body: {
+            text,
+            attachments: (attachments ?? []).map((a) => ({ filename: a.filename, text: a.text })),
+            today: localToday(),
+          },
+        }),
       onSuccess: (c) => {
         store(c);
         void qc.invalidateQueries({ queryKey: ["ai", "usage"] });

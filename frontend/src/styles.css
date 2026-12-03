@@ -2459,6 +2459,44 @@ a.entry-title:hover {
   border-color: var(--border);
   background: var(--surface-2);
 }
+.chat-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-attachments {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chat-attachments .badge svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.chip-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.chip-remove:hover {
+  background: var(--surface-hover);
+}
+.chip-remove svg {
+  width: 12px;
+  height: 12px;
+}
 .chat-input {
   display: flex;
   gap: 10px;

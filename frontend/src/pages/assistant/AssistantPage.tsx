@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
+import { CloseIcon, DocIcon } from "../../components/icons";
 import { Button, FullPageLoader, Notice } from "../../components/ui";
 import { useAiSettings } from "../../lib/ai";
 import { errorMessage } from "../../lib/api";
@@ -9,6 +10,7 @@ import {
   useAssistantMutations,
   useConversation,
   useConversations,
+  type ChatAttachment,
   type ChatItem,
 } from "../../lib/assistant";
 
@@ -130,7 +132,17 @@ function Bubble({ item }: { item: ChatItem }) {
   }
   return (
     <li className={`chat-bubble chat-${item.role}`}>
-      <p className="plain-text">{item.text}</p>
+      {item.attachments?.length ? (
+        <ul className="chat-attachments" aria-label="Attached files">
+          {item.attachments.map((name, i) => (
+            <li key={`${name}-${i}`} className="badge">
+              <DocIcon />
+              <span>{name}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {item.text ? <p className="plain-text">{item.text}</p> : null}
       {item.role === "assistant" ? (
         <button className="link-btn small" onClick={() => void navigator.clipboard?.writeText(item.text)}>
           Copy
@@ -146,6 +158,9 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [text, setText] = useState(() => (location.state as { draft?: string } | null)?.draft ?? "");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const count = conv.data?.messages.length ?? 0;
 
@@ -157,15 +172,39 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   if (conv.isError) return <Notice>{errorMessage(conv.error)}</Notice>;
   const c = conv.data;
 
+  async function onPickFiles(e: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (!picked.length) return;
+    setUploadError(null);
+    const remaining = Math.max(0, 5 - attachments.length);
+    if (remaining === 0) {
+      setUploadError("You can attach up to 5 files per message.");
+      return;
+    }
+    for (const file of picked.slice(0, remaining)) {
+      try {
+        const extracted = await m.extract.mutateAsync(file);
+        setAttachments((cur) => [...cur, extracted]);
+      } catch (err) {
+        setUploadError(errorMessage(err));
+      }
+    }
+  }
+
   async function submit(e?: FormEvent) {
     e?.preventDefault();
     const message = text.trim();
-    if (!message || c.pending) return;
+    if ((!message && !attachments.length) || c.pending) return;
+    const files = attachments;
     setText("");
+    setAttachments([]);
+    setUploadError(null);
     try {
-      await m.send.mutateAsync({ id: c.id, text: message });
+      await m.send.mutateAsync({ id: c.id, text: message, attachments: files });
     } catch {
       setText(message);
+      setAttachments(files);
     }
   }
 
@@ -196,11 +235,12 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
         ))}
         {m.send.isPending ? (
           <li className="chat-bubble chat-assistant chat-thinking">
-            <span className="spinner" aria-hidden="true" /> Thinking…
+            <span className="spinner" aria-hidden="true" /> Thinking...
           </li>
         ) : null}
       </ol>
       <div ref={endRef} />
+      {uploadError ? <Notice>{uploadError}</Notice> : null}
       {m.send.error ? <Notice>{errorMessage(m.send.error)}</Notice> : null}
       {m.decide.error ? <Notice>{errorMessage(m.decide.error)}</Notice> : null}
       {c.source === "api" ? (
@@ -209,24 +249,74 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
           change. <Link to="/settings/api">Manage API keys</Link>
         </p>
       ) : canChat ? (
-      <form className="chat-input" onSubmit={submit}>
-        <label htmlFor="chat-text" className="sr-only">
-          Message
-        </label>
-        <textarea
-          id="chat-text"
-          rows={2}
-          maxLength={4000}
-          value={text}
-          placeholder={c.pending ? "Confirm or reject the proposed changes first." : "Ask about your search…"}
-          disabled={Boolean(c.pending) || m.send.isPending}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
-        />
-        <Button type="submit" busy={m.send.isPending} disabled={!text.trim() || Boolean(c.pending)}>
-          Send
-        </Button>
-      </form>
+        <form className="chat-composer" onSubmit={submit}>
+          {attachments.length ? (
+            <ul className="chat-attachments" aria-label="Files ready to send">
+              {attachments.map((a, idx) => (
+                <li key={`${a.filename}-${idx}`} className="badge">
+                  <DocIcon />
+                  <span>
+                    {a.filename}
+                    {a.truncated ? " (trimmed)" : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className="chip-remove"
+                    aria-label={`Remove ${a.filename}`}
+                    onClick={() => setAttachments((cur) => cur.filter((_, i) => i !== idx))}
+                  >
+                    <CloseIcon />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="chat-input">
+            <input
+              ref={fileRef}
+              type="file"
+              className="sr-only"
+              accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+              multiple
+              onChange={(e) => void onPickFiles(e)}
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              busy={m.extract.isPending}
+              disabled={Boolean(c.pending) || m.send.isPending || attachments.length >= 5}
+              title="Attach a PDF, Word (.docx), text, or Markdown file (up to 5)"
+              onClick={() => fileRef.current?.click()}
+            >
+              <DocIcon />
+              Attach
+            </Button>
+            <label htmlFor="chat-text" className="sr-only">
+              Message
+            </label>
+            <textarea
+              id="chat-text"
+              rows={2}
+              maxLength={32_000}
+              value={text}
+              placeholder={
+                c.pending
+                  ? "Confirm or reject the proposed changes first."
+                  : "Ask about your search, or attach a resume/file..."
+              }
+              disabled={Boolean(c.pending) || m.send.isPending}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKey}
+            />
+            <Button
+              type="submit"
+              busy={m.send.isPending}
+              disabled={(!text.trim() && !attachments.length) || Boolean(c.pending) || m.extract.isPending}
+            >
+              Send
+            </Button>
+          </div>
+        </form>
       ) : null}
     </section>
   );

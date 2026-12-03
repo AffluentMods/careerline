@@ -17,6 +17,7 @@ from careerline import __version__, db
 from careerline.ai.routes import router as ai_router
 from careerline.api_access.mcp import router as mcp_router
 from careerline.api_access.routes import router as api_tokens_router
+from careerline.assistant.routes import ASSISTANT_EXTRACT_PATH
 from careerline.assistant.routes import router as assistant_router
 from careerline.auth.oidc import router as oidc_router
 from careerline.auth.routes import router as auth_router
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_bytes=settings.max_body_bytes,
         overrides=[
             ("POST", re.escape(IMPORT_PATH), settings.import_max_bytes),
+            ("POST", re.escape(ASSISTANT_EXTRACT_PATH), settings.import_max_bytes),
             ("POST", UPLOAD_PATH_PATTERN, settings.attachment_max_bytes),
             ("POST", re.escape(DATA_IMPORT_PATH), settings.import_archive_max_bytes),
         ],

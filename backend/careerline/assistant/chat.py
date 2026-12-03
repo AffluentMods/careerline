@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+import re
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from careerline.ai.prompting import load_prompt, redact
+from careerline.ai.prompting import load_prompt, redact, untrusted
 from careerline.ai.providers import ToolCall, Turn
 from careerline.ai.service import AiClient, chat_step
 from careerline.assistant.models import ChatMessage, Conversation, PendingAction
@@ -17,6 +19,18 @@ from careerline.assistant.tools import TOOLS, ToolError, as_json
 
 MAX_STEPS = 6
 MAX_HISTORY = 60
+MAX_ATTACHMENT_CHARS = 60_000
+
+_ATTACH_BLOCK = re.compile(
+    r'\n*<untrusted_document kind="uploaded_file">\nFilename: ([^\n]+)\n\n.*?</untrusted_document>',
+    re.S,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    filename: str
+    text: str
 
 
 async def _next_seq(db: AsyncSession, conv: Conversation) -> int:
@@ -72,19 +86,41 @@ async def _decisions_since(db: AsyncSession, conv: Conversation, since: datetime
     )
 
 
-async def send(db: AsyncSession, ai: AiClient, conv: Conversation, text: str, today: date) -> None:
+async def send(
+    db: AsyncSession,
+    ai: AiClient,
+    conv: Conversation,
+    text: str,
+    today: date,
+    attachments: list[Attachment] | None = None,
+) -> None:
     """Add the user's message and run the loop. Commits as it goes."""
     previous = await history(db, conv)
     last_assistant = next((m.created_at for m in reversed(previous) if m.role == "assistant"), None)
     note = await _decisions_since(db, conv, last_assistant)
+    files = attachments or []
+    parts = [text] if text else []
+    for a in files:
+        safe_name = a.filename.replace("\n", " ").replace("\r", " ").strip()[:160] or "file"
+        parts.append(
+            untrusted("uploaded_file", f"Filename: {safe_name}\n\n{a.text}", limit=MAX_ATTACHMENT_CHARS)
+        )
+    stored_text = "\n\n".join(parts)
     seq = await _next_seq(db, conv)
     db.add(
         ChatMessage(
-            user_id=conv.user_id, conversation_id=conv.id, seq=seq, role="user", text=note + text
+            user_id=conv.user_id,
+            conversation_id=conv.id,
+            seq=seq,
+            role="user",
+            text=note + stored_text,
         )
     )
     if conv.title == "New conversation":
-        conv.title = text.strip().splitlines()[0][:80] or conv.title
+        first_line = text.strip().splitlines()[0][:80] if text.strip() else ""
+        if not first_line and files:
+            first_line = f"File: {files[0].filename}"[:80]
+        conv.title = first_line or conv.title
     conv.updated_at = datetime.now(UTC)
     await db.commit()
 
@@ -225,7 +261,12 @@ def display(messages: list[ChatMessage], actions: list[PendingAction]) -> list[d
                 if m.text.startswith("(Since your last reply") and ")\n\n" in m.text
                 else m.text
             )
-            out.append({"id": str(m.id), "role": "user", "text": text})
+            attached = [match.group(1).strip() for match in _ATTACH_BLOCK.finditer(text)]
+            visible = _ATTACH_BLOCK.sub("", text).strip()
+            item: dict[str, Any] = {"id": str(m.id), "role": "user", "text": visible}
+            if attached:
+                item["attachments"] = attached
+            out.append(item)
         elif m.role == "assistant" and m.text.strip():
             out.append({"id": str(m.id), "role": "assistant", "text": m.text})
         elif m.role == "tool" and m.tool_call_id in by_call:
