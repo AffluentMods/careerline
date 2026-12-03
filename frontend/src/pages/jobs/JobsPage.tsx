@@ -96,6 +96,7 @@ function PostingsView({ view }: { view: View }) {
   const navigate = useNavigate();
   const toast = useToast();
   const [importing, setImporting] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [q, setQ] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest" | "pay">("fit");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -119,6 +120,25 @@ function PostingsView({ view }: { view: View }) {
           };
           return annual(b) - annual(a);
         });
+  const lowFits =
+    view === "matches" ? shown.filter((p) => p.status === "new" && p.score !== null && p.score.score < 40) : [];
+
+  async function dismissLowFits() {
+    if (!lowFits.length || bulkBusy) return;
+    const ids = lowFits.map((p) => p.id);
+    setBulkBusy(true);
+    try {
+      await Promise.all(ids.map((id) => m.setStatus.mutateAsync({ id, status: "dismissed" })));
+      toast.push(`Dismissed ${ids.length} low-fit job${ids.length === 1 ? "" : "s"}`, {
+        label: "Undo",
+        onClick: () => {
+          void Promise.all(ids.map((id) => m.setStatus.mutateAsync({ id, status: "new" })));
+        },
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }
 
   const activeId = shown.some((p) => p.id === selectedId) ? selectedId : (shown[0]?.id ?? null);
   const activePosting = shown.find((p) => p.id === activeId) ?? null;
@@ -205,11 +225,24 @@ function PostingsView({ view }: { view: View }) {
             </p>
           )}
         </div>
-        {!importing ? (
-          <Button size="sm" onClick={() => setImporting(true)}>
-            Add a job
-          </Button>
-        ) : null}
+        <div className="row">
+          {lowFits.length > 0 ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              busy={bulkBusy}
+              title="Dismiss all visible matches with a fit score under 40"
+              onClick={() => void dismissLowFits()}
+            >
+              Dismiss &lt; 40 ({lowFits.length})
+            </Button>
+          ) : null}
+          {!importing ? (
+            <Button size="sm" onClick={() => setImporting(true)}>
+              Add a job
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {importing ? <ImportForm onDone={() => setImporting(false)} /> : null}

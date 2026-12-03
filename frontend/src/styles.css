@@ -1535,6 +1535,9 @@ a.entry-title:hover {
     width: 100%;
     justify-content: flex-end;
   }
+  .entry-actions-hover {
+    opacity: 1;
+  }
   .entry.indent {
     margin-left: 14px;
   }
