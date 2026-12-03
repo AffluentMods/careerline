@@ -21,22 +21,24 @@ export function InsightsPage() {
 
   return (
     <div className="page page-wide">
-      <header className="page-head">
-        <h1>Insights</h1>
-        <p className="muted">How your applications are doing, from what you&apos;ve tracked.</p>
+      <header className="page-head-row">
+        <div className="page-head">
+          <h1>Insights</h1>
+          <p className="muted">How your applications are doing, from what you&apos;ve tracked.</p>
+        </div>
+        <div className="filter-row" style={{ marginBottom: 0 }}>
+          <label htmlFor="range" className="sr-only">
+            Time range
+          </label>
+          <select id="range" value={range} onChange={(e) => setRange(e.target.value)}>
+            {RANGES.map((r) => (
+              <option key={r.value} value={r.value}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </header>
-      <div className="filter-row">
-        <label htmlFor="range" className="sr-only">
-          Time range
-        </label>
-        <select id="range" value={range} onChange={(e) => setRange(e.target.value)}>
-          {RANGES.map((r) => (
-            <option key={r.value} value={r.value}>
-              {r.label}
-            </option>
-          ))}
-        </select>
-      </div>
       {q.isPending ? <FullPageLoader /> : null}
       {q.isError ? <Notice>{errorMessage(q.error)}</Notice> : null}
       {data ? (

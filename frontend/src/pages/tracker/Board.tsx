@@ -92,7 +92,7 @@ export function MoveMenu({
     >
       {STAGES.map((s) => (
         <option key={s} value={s}>
-          {s === app.stage ? `${STAGE_LABEL[s]} (current)` : `Move to ${STAGE_LABEL[s]}`}
+          {s === app.stage ? STAGE_LABEL[s] : `Move to ${STAGE_LABEL[s]}`}
         </option>
       ))}
     </select>
@@ -119,16 +119,18 @@ function Card({ app, onMove }: { app: ApplicationSummary; onMove: (stage: Stage)
         </Link>
         {app.priority === "high" ? <span className="badge badge-warn">High</span> : null}
       </div>
-      {app.company ? <p className="small">{app.company}</p> : null}
-      <p className="muted small">
-        {[pay, app.location, `${days} day${days === 1 ? "" : "s"} in stage`].filter(Boolean).join(" · ")}
+      {app.company ? <p className="board-card-company">{app.company}</p> : null}
+      <p className="board-card-meta">
+        {[pay, app.location, `${days}d in stage`].filter(Boolean).join(" · ")}
       </p>
       {app.next_due ? (
-        <p className={`small due${overdue ? " due-overdue" : ""}`}>
+        <p className={`board-card-due${overdue ? " due-overdue" : ""}`}>
           {formatDue(app.next_due, today)}: {app.next_due.title}
         </p>
       ) : null}
-      <MoveMenu app={app} onMove={onMove} />
+      <div className="board-card-foot">
+        <MoveMenu app={app} onMove={onMove} />
+      </div>
     </li>
   );
 }
@@ -167,7 +169,8 @@ function Column({
       }}
     >
       <h2 className="board-col-head">
-        {label ?? STAGE_LABEL[stage]} <span className="muted">{apps.length}</span>
+        <span>{label ?? STAGE_LABEL[stage]}</span>
+        <span className="board-col-count">{apps.length}</span>
       </h2>
       <ul className="board-list">
         {apps.map((a) => (
@@ -201,8 +204,9 @@ export function Board({ apps }: { apps: ApplicationSummary[] }) {
         <section className="board-col board-col-closed" aria-label="Closed">
           <h2 className="board-col-head">
             <button className="link-btn" aria-expanded={showClosed} onClick={() => setShowClosed(!showClosed)}>
-              Closed <span className="muted">{closed.length}</span>
+              Closed
             </button>
+            <span className="board-col-count">{closed.length}</span>
           </h2>
           {showClosed ? (
             <ul className="board-list">

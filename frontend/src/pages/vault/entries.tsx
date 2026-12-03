@@ -296,7 +296,7 @@ export function EntryItem({
           <div className="entry-title-row">
             {showKind ? <span className="kind-tag">{KIND_LABEL[entry.kind]}</span> : null}
             <span className="entry-title">{title}</span>
-            <StateBadge entry={entry} />
+            {!entry.usable ? <StateBadge entry={entry} /> : null}
             {entry.source === "api" ? (
               <span className="badge" title="Added by an AI agent with one of your API keys">
                 From API
@@ -316,7 +316,7 @@ export function EntryItem({
           {body ? <p className="small entry-body">{body}</p> : null}
           {entry.evidence_note ? <p className="muted small">Evidence: {entry.evidence_note}</p> : null}
         </div>
-        <div className="entry-actions">
+        <div className="entry-actions entry-actions-hover">
           <Button variant="ghost" onClick={() => void toggleVerified()} busy={m.verify.isPending}>
             {entry.verified ? "Mark as draft" : "Verify"}
           </Button>

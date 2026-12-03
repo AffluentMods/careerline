@@ -44,7 +44,7 @@ function PostingView({ p }: { p: PostingDetail }) {
         </Button>
       ) : null}
       <Button
-        variant="ghost"
+        variant={aiOn ? "ghost" : "secondary"}
         busy={ai.score.isPending && ai.score.variables?.method === "rules"}
         onClick={() => ai.score.mutate({ postingId: p.id, method: "rules" })}
       >
@@ -131,7 +131,7 @@ function PostingView({ p }: { p: PostingDetail }) {
                     {sd.matched.map((item, i) => (
                       <li key={i}>
                         {item.requirement}
-                        {item.evidence.length ? <span className="muted small"> — {item.evidence.join("; ")}</span> : null}
+                        {item.evidence.length ? <span className="muted small"> - {item.evidence.join("; ")}</span> : null}
                       </li>
                     ))}
                   </ul>
@@ -172,22 +172,24 @@ function PostingView({ p }: { p: PostingDetail }) {
         </div>
         <div className="stack">
           <PostingExtras posting={p} />
-          <Card title="Seen on">
-            <ul className="files">
-              {p.sightings.map((s, i) => (
-                <li key={i} className="file">
-                  {s.url ? (
-                    <a href={webHref(s.url)} target="_blank" rel="noopener noreferrer">
-                      {s.source_label || "Link"}
-                    </a>
-                  ) : (
-                    s.source_label
-                  )}
-                  <span className="muted small"> {new Date(s.seen_at).toLocaleDateString()}</span>
-                </li>
-              ))}
-            </ul>
-          </Card>
+          {p.sightings.length ? (
+            <Card title="Seen on">
+              <ul className="files">
+                {p.sightings.map((s, i) => (
+                  <li key={i} className="file">
+                    {s.url ? (
+                      <a href={webHref(s.url)} target="_blank" rel="noopener noreferrer">
+                        {s.source_label || "Link"}
+                      </a>
+                    ) : (
+                      s.source_label
+                    )}
+                    <span className="muted small"> {new Date(s.seen_at).toLocaleDateString()}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
         </div>
       </div>
     </div>

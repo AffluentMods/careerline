@@ -105,13 +105,22 @@ export function Checkbox({
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
+  size?: "sm" | "md";
   busy?: boolean;
 };
 
-export function Button({ variant = "primary", busy, disabled, children, className, ...rest }: ButtonProps) {
+export function Button({
+  variant = "primary",
+  size = "md",
+  busy,
+  disabled,
+  children,
+  className,
+  ...rest
+}: ButtonProps) {
   return (
     <button
-      className={`btn btn-${variant}${className ? ` ${className}` : ""}`}
+      className={`btn btn-${variant}${size === "sm" ? " btn-sm" : ""}${className ? ` ${className}` : ""}`}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       {...rest}

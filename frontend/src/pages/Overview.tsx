@@ -38,7 +38,7 @@ function SetupSteps({ steps }: { steps: Step[] }) {
               {!s.done ? <p className="muted small">{s.body}</p> : null}
             </div>
             {!s.done ? (
-              <Link className="btn btn-secondary" to={s.to}>
+              <Link className="btn btn-secondary btn-sm" to={s.to}>
                 {s.action}
               </Link>
             ) : null}
@@ -150,12 +150,39 @@ export function OverviewPage() {
     },
   ];
 
+  const matches = usePostings("matches");
+  const newMatchCount = (matches.data?.items ?? []).filter((p) => p.status === "new").length;
+  const openApps = tracker.data?.open_total ?? 0;
+
   return (
     <div className="page">
       <header className="page-head">
         <h1>{firstName ? `Hi, ${firstName}` : "Today"}</h1>
         <p className="muted">What needs you today.</p>
       </header>
+
+      <section className="today-kpis" aria-label="Overview counts">
+        <Link to="/jobs/matches" className="today-kpi">
+          <span className="today-kpi-label">New matches</span>
+          <span className="today-kpi-val">{matches.isPending ? "-" : newMatchCount}</span>
+          <span className="today-kpi-sub">{matches.data?.counts.matches ?? 0} total matching</span>
+        </Link>
+        <Link to="/tracker/board" className="today-kpi">
+          <span className="today-kpi-label">Active pipeline</span>
+          <span className="today-kpi-val">{tracker.isPending ? "-" : openApps}</span>
+          <span className="today-kpi-sub">{tracker.data?.stages.interviewing ?? 0} interviewing</span>
+        </Link>
+        <Link to="/tracker/agenda" className="today-kpi">
+          <span className="today-kpi-label">Due this week</span>
+          <span className="today-kpi-val">{agenda.isPending ? "-" : due.length}</span>
+          <span className="today-kpi-sub">{followUps.data?.length ?? 0} quiet to follow up</span>
+        </Link>
+        <Link to="/vault/experience" className="today-kpi">
+          <span className="today-kpi-label">Vault drafts</span>
+          <span className="today-kpi-val">{summary.isPending ? "-" : review}</span>
+          <span className="today-kpi-sub">{verified} verified facts</span>
+        </Link>
+      </section>
 
       {failing.length ? (
         <div className="callout">

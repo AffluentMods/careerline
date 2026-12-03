@@ -105,7 +105,7 @@ function Row({ item }: { item: FollowUpItem }) {
         </div>
         {open ? null : (
           <div className="entry-actions">
-            <Button variant="secondary" onClick={() => setOpen(true)}>
+            <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
               {item.follow_ups_sent ? "Follow up again" : "Follow up"}
             </Button>
           </div>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
+import { ToastProvider } from "./components/Toast";
 import { FullPageLoader } from "./components/ui";
 import { useAuthStatus, useMe } from "./lib/auth";
 import { AssistantPage } from "./pages/assistant/AssistantPage";
@@ -42,39 +43,41 @@ function SignedIn() {
 
 export function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/login/verify" element={<MfaChallengePage />} />
-      <Route path="/setup" element={<RegisterPage firstRun />} />
-      <Route path="/register" element={<RegisterPage />} />
-      <Route element={<SignedIn />}>
-        <Route index element={<OverviewPage />} />
-        <Route path="vault" element={<VaultPage />} />
-        <Route path="vault/:tab" element={<VaultPage />} />
-        <Route path="vault/:tab/:importId" element={<VaultPage />} />
-        <Route path="jobs" element={<JobsPage />} />
-        <Route path="jobs/postings/:id" element={<PostingPage />} />
-        <Route path="jobs/:tab" element={<JobsPage />} />
-        <Route path="materials" element={<MaterialsPage />} />
-        <Route path="materials/:id" element={<DocumentPage />} />
-        <Route path="tracker" element={<TrackerPage />} />
-        <Route path="tracker/applications/:id" element={<ApplicationPage />} />
-        <Route path="tracker/:tab" element={<TrackerPage />} />
-        <Route path="interview" element={<InterviewHomePage />} />
-        <Route path="interview/:prepId" element={<PrepPage />} />
-        <Route path="interview/mock/:mockId" element={<MockPage />} />
-        <Route path="assistant" element={<AssistantPage />} />
-        <Route path="assistant/:id" element={<AssistantPage />} />
-        <Route path="insights" element={<InsightsPage />} />
-        <Route path="guide" element={<GuidePage />} />
-        <Route path="settings" element={<Navigate to="/settings/security" replace />} />
-        <Route path="settings/security" element={<SecurityPage />} />
-        <Route path="settings/ai" element={<AiSettingsPage />} />
-        <Route path="settings/notifications" element={<NotificationsPage />} />
-        <Route path="settings/data" element={<DataPage />} />
-        <Route path="settings/api" element={<ApiAccessPage />} />
-        <Route path="*" element={<PlaceholderPage title="Page not found" summary="That page doesn't exist." />} />
-      </Route>
-    </Routes>
+    <ToastProvider>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/login/verify" element={<MfaChallengePage />} />
+        <Route path="/setup" element={<RegisterPage firstRun />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route element={<SignedIn />}>
+          <Route index element={<OverviewPage />} />
+          <Route path="vault" element={<VaultPage />} />
+          <Route path="vault/:tab" element={<VaultPage />} />
+          <Route path="vault/:tab/:importId" element={<VaultPage />} />
+          <Route path="jobs" element={<JobsPage />} />
+          <Route path="jobs/postings/:id" element={<PostingPage />} />
+          <Route path="jobs/:tab" element={<JobsPage />} />
+          <Route path="materials" element={<MaterialsPage />} />
+          <Route path="materials/:id" element={<DocumentPage />} />
+          <Route path="tracker" element={<TrackerPage />} />
+          <Route path="tracker/applications/:id" element={<ApplicationPage />} />
+          <Route path="tracker/:tab" element={<TrackerPage />} />
+          <Route path="interview" element={<InterviewHomePage />} />
+          <Route path="interview/:prepId" element={<PrepPage />} />
+          <Route path="interview/mock/:mockId" element={<MockPage />} />
+          <Route path="assistant" element={<AssistantPage />} />
+          <Route path="assistant/:id" element={<AssistantPage />} />
+          <Route path="insights" element={<InsightsPage />} />
+          <Route path="guide" element={<GuidePage />} />
+          <Route path="settings" element={<Navigate to="/settings/security" replace />} />
+          <Route path="settings/security" element={<SecurityPage />} />
+          <Route path="settings/ai" element={<AiSettingsPage />} />
+          <Route path="settings/notifications" element={<NotificationsPage />} />
+          <Route path="settings/data" element={<DataPage />} />
+          <Route path="settings/api" element={<ApiAccessPage />} />
+          <Route path="*" element={<PlaceholderPage title="Page not found" summary="That page doesn't exist." />} />
+        </Route>
+      </Routes>
+    </ToastProvider>
   );
 }

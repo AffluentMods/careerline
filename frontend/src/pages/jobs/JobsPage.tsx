@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, Navigate, useNavigate, useParams } from "react-router-dom";
+import { ExternalIcon } from "../../components/icons";
+import { useToast } from "../../components/Toast";
 import { Button, Field, FullPageLoader, Notice, TextAreaField } from "../../components/ui";
+import { useAiMutations, useAiSettings } from "../../lib/ai";
 import { errorMessage } from "../../lib/api";
 import {
   CLEARANCE_LABEL,
@@ -10,30 +13,46 @@ import {
   SHIFT_OPTIONS,
   signed,
   useDiscoveryMutations,
+  usePosting,
   usePostings,
   type Posting,
   type View,
 } from "../../lib/discovery";
+import { webHref } from "../../lib/links";
 import { formatDate, formatPay } from "../../lib/tracker";
 import { EmployersTab } from "./EmployersTab";
 import { FiltersTab } from "./FiltersTab";
+import { PostingExtras } from "./PostingExtras";
 import { SourcesTab } from "./SourcesTab";
 
-const TABS: { slug: string; label: string; view?: View }[] = [
+const QUEUE_TABS: { slug: string; label: string; view: View }[] = [
   { slug: "matches", label: "Matches", view: "matches" },
   { slug: "saved", label: "Saved", view: "saved" },
   { slug: "filtered", label: "Filtered out", view: "filtered" },
   { slug: "closed", label: "Closed", view: "closed" },
   { slug: "dismissed", label: "Dismissed", view: "dismissed" },
+];
+
+const CONFIG_TABS: { slug: string; label: string }[] = [
   { slug: "sources", label: "Sources" },
   { slug: "filters", label: "Filters" },
   { slug: "employers", label: "Employers" },
 ];
 
+const ALL_SLUGS = new Set([...QUEUE_TABS.map((t) => t.slug), ...CONFIG_TABS.map((t) => t.slug)]);
+
 export function JobsPage() {
   const { tab } = useParams();
-  const current = TABS.find((t) => t.slug === tab);
-  if (!current) return <Navigate to="/jobs/matches" replace />;
+  const countsQuery = usePostings("matches");
+  if (!tab || !ALL_SLUGS.has(tab)) return <Navigate to="/jobs/matches" replace />;
+  const queueTab = QUEUE_TABS.find((t) => t.slug === tab);
+  const counts = countsQuery.data?.counts;
+
+  const countFor = (view: View): number | undefined => {
+    if (!counts) return undefined;
+    return counts[view];
+  };
+
   return (
     <div className="page page-wide">
       <header className="page-head">
@@ -41,70 +60,372 @@ export function JobsPage() {
         <p className="muted">Postings from the sources you turn on, de-duplicated and checked against your filters.</p>
       </header>
       <nav className="tabs" aria-label="Job views">
-        {TABS.map((t) => (
+        {QUEUE_TABS.map((t) => {
+          const n = countFor(t.view);
+          return (
+            <NavLink key={t.slug} to={`/jobs/${t.slug}`} className="tab">
+              {t.label}
+              {n ? <span className="tab-count tab-count-muted">{n}</span> : null}
+            </NavLink>
+          );
+        })}
+        <span className="tabs-divider" aria-hidden="true" />
+        {CONFIG_TABS.map((t) => (
           <NavLink key={t.slug} to={`/jobs/${t.slug}`} className="tab">
             {t.label}
           </NavLink>
         ))}
       </nav>
-      {current.view ? <PostingsView view={current.view} /> : null}
-      {current.slug === "sources" ? <SourcesTab /> : null}
-      {current.slug === "filters" ? <FiltersTab /> : null}
-      {current.slug === "employers" ? <EmployersTab /> : null}
+      {queueTab ? <PostingsView key={queueTab.view} view={queueTab.view} /> : null}
+      {tab === "sources" ? <SourcesTab /> : null}
+      {tab === "filters" ? <FiltersTab /> : null}
+      {tab === "employers" ? <EmployersTab /> : null}
     </div>
   );
 }
 
+function isEditableTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
 function PostingsView({ view }: { view: View }) {
   const postings = usePostings(view);
+  const m = useDiscoveryMutations();
+  const navigate = useNavigate();
+  const toast = useToast();
   const [importing, setImporting] = useState(false);
   const [q, setQ] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const items = postings.data?.items ?? [];
+  const counts = postings.data?.counts;
+  const needle = q.trim().toLowerCase();
+  const shown = needle
+    ? items.filter((p) => `${p.title} ${p.company} ${p.location}`.toLowerCase().includes(needle))
+    : items;
+
+  const activeId = shown.some((p) => p.id === selectedId) ? selectedId : (shown[0]?.id ?? null);
+  const activePosting = shown.find((p) => p.id === activeId) ?? null;
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target) || !shown.length) return;
+      const idx = shown.findIndex((p) => p.id === activeId);
+      const cur = idx >= 0 ? shown[idx] : null;
+      if (e.key === "j") {
+        e.preventDefault();
+        const next = shown[Math.min(shown.length - 1, idx + 1)];
+        if (next) setSelectedId(next.id);
+      } else if (e.key === "k") {
+        e.preventDefault();
+        const prev = shown[Math.max(0, idx - 1)];
+        if (prev) setSelectedId(prev.id);
+      } else if (e.key === "s" && cur && cur.status !== "tracked") {
+        e.preventDefault();
+        const nextStatus = cur.status === "saved" ? "new" : "saved";
+        const prevStatus = cur.status;
+        m.setStatus.mutate({ id: cur.id, status: nextStatus });
+        toast.push(nextStatus === "saved" ? `Saved "${cur.title}"` : `Removed "${cur.title}" from Saved`, {
+          label: "Undo",
+          onClick: () => m.setStatus.mutate({ id: cur.id, status: prevStatus }),
+        });
+      } else if (e.key === "d" && cur && cur.status !== "tracked") {
+        e.preventDefault();
+        const nextStatus = cur.status === "dismissed" ? "new" : "dismissed";
+        const prevStatus = cur.status;
+        m.setStatus.mutate({ id: cur.id, status: nextStatus });
+        toast.push(nextStatus === "dismissed" ? `Dismissed "${cur.title}"` : `Restored "${cur.title}"`, {
+          label: "Undo",
+          onClick: () => m.setStatus.mutate({ id: cur.id, status: prevStatus }),
+        });
+      } else if (e.key === "t" && cur && cur.status !== "tracked") {
+        e.preventDefault();
+        void m.track.mutateAsync(cur.id).then((tracked) => {
+          toast.push(`Added "${cur.title}" to Tracker`);
+          if (tracked.application_id) navigate(`/tracker/applications/${tracked.application_id}`);
+        });
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shown, activeId, m, navigate, toast]);
+
   if (postings.isPending) return <FullPageLoader />;
   if (postings.isError) return <Notice>{errorMessage(postings.error)}</Notice>;
-  const { items, counts } = postings.data;
-  const needle = q.trim().toLowerCase();
-  const shown = needle ? items.filter((p) => `${p.title} ${p.company} ${p.location}`.toLowerCase().includes(needle)) : items;
 
   return (
     <section className="stack" aria-label="Postings">
       <div className="row-between tab-toolbar">
-        <p className="muted small">
-          {counts.matches} matching · {counts.saved} saved · {counts.filtered} filtered out · {counts.closed} closed ·{" "}
-          {counts.dismissed} dismissed
-        </p>
-        {!importing ? <Button onClick={() => setImporting(true)}>Add a job</Button> : null}
-      </div>
-      {importing ? <ImportForm onDone={() => setImporting(false)} /> : null}
-      {items.length > 8 ? (
-        <div className="filters">
-          <Field label="Search these jobs" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="row" style={{ flex: 1, minWidth: 220 }}>
+          {items.length > 0 ? (
+            <input
+              type="search"
+              className="jobs-search"
+              style={{ maxWidth: 340 }}
+              aria-label="Search these jobs"
+              placeholder={`Filter ${items.length} posting${items.length === 1 ? "" : "s"} by title, company, or location...`}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          ) : (
+            <p className="muted small">
+              {counts?.matches ?? 0} matching · {counts?.saved ?? 0} saved
+            </p>
+          )}
         </div>
-      ) : null}
+        {!importing ? (
+          <Button size="sm" onClick={() => setImporting(true)}>
+            Add a job
+          </Button>
+        ) : null}
+      </div>
+
+      {importing ? <ImportForm onDone={() => setImporting(false)} /> : null}
+
       {shown.length === 0 ? (
         <div className="empty">
           <p>
-            {view === "matches"
-              ? counts.all === 0
-                ? "No jobs yet. Add a source, or paste a job you found."
-                : "Nothing matches right now. Check Filtered out to see why."
-              : view === "closed"
-                ? "No closed jobs. Saved and tracked jobs are checked once a day, and strong new matches every three days."
-                : "Nothing here."}
+            {needle
+              ? `No jobs match "${q.trim()}".`
+              : view === "matches"
+                ? counts?.all === 0
+                  ? "No jobs yet. Add a source, or paste a job you found."
+                  : "Nothing matches right now. Check Filtered out to see why."
+                : view === "closed"
+                  ? "No closed jobs. Saved and tracked jobs are checked once a day, and strong new matches every three days."
+                  : "Nothing here."}
           </p>
-          {view === "matches" && counts.all === 0 ? (
-            <Link className="btn btn-secondary" to="/jobs/sources">
+          {!needle && view === "matches" && counts?.all === 0 ? (
+            <Link className="btn btn-secondary btn-sm" to="/jobs/sources">
               Add a source
             </Link>
           ) : null}
         </div>
       ) : (
-        <ul className="posting-list">
-          {shown.map((p) => (
-            <PostingCard key={p.id} posting={p} />
-          ))}
-        </ul>
+        <div className="jobs-split">
+          <div className="jobs-list-pane">
+            <ul className="posting-list">
+              {shown.map((p) => (
+                <PostingCard
+                  key={p.id}
+                  posting={p}
+                  selected={p.id === activeId}
+                  onSelect={() => setSelectedId(p.id)}
+                />
+              ))}
+            </ul>
+            <div className="jobs-shortcuts" aria-hidden="true">
+              <span>
+                <kbd className="kbd">j</kbd>
+                <kbd className="kbd">k</kbd> move
+              </span>
+              <span>
+                <kbd className="kbd">s</kbd> save
+              </span>
+              <span>
+                <kbd className="kbd">d</kbd> dismiss
+              </span>
+              <span>
+                <kbd className="kbd">t</kbd> track
+              </span>
+            </div>
+          </div>
+
+          {activePosting ? <PostingInspector id={activePosting.id} /> : null}
+        </div>
       )}
     </section>
+  );
+}
+
+function PostingInspector({ id }: { id: string }) {
+  const posting = usePosting(id);
+  const m = useDiscoveryMutations();
+  const ai = useAiMutations();
+  const aiSettings = useAiSettings();
+  const navigate = useNavigate();
+  const toast = useToast();
+
+  if (posting.isPending) {
+    return (
+      <aside className="jobs-detail-pane" aria-label="Job details">
+        <p className="muted small">Loading posting...</p>
+      </aside>
+    );
+  }
+  if (posting.isError) {
+    return (
+      <aside className="jobs-detail-pane" aria-label="Job details">
+        <Notice>{errorMessage(posting.error)}</Notice>
+      </aside>
+    );
+  }
+
+  const p = posting.data;
+  const sd = p.score_detail;
+  const aiOn = Boolean(aiSettings.data && aiSettings.data.provider !== "none");
+
+  return (
+    <aside className="jobs-detail-pane" aria-label="Job details">
+      <div className="jobs-detail-head">
+        <div className="entry-title-row">
+          <ScoreBadge score={p.score} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h2>{p.title}</h2>
+            <p className="posting-meta">{postingFacts(p).join(" · ")}</p>
+          </div>
+          <Link to={`/jobs/postings/${p.id}`} className="btn btn-ghost btn-sm" title="Open full page">
+            Full page
+          </Link>
+        </div>
+
+        <div className="row">
+          <PayVsTarget value={p.filter.pay_vs_target} />
+          {p.filter.preferred ? <span className="badge badge-ok">Preferred company</span> : null}
+          {p.closes_on ? <span className="badge">Closes {formatDate(p.closes_on)}</span> : null}
+          {p.freshness === "closed" ? <span className="badge badge-warn">Closed</span> : null}
+        </div>
+        <PostingLabels labels={p.labels} />
+        <FreshnessNote posting={p} />
+
+        <div className="row">
+          {p.application_id ? (
+            <Button size="sm" onClick={() => navigate(`/tracker/applications/${p.application_id}`)}>
+              Open in tracker
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              busy={m.track.isPending}
+              onClick={async () => {
+                const t = await m.track.mutateAsync(p.id);
+                toast.push(`Added "${p.title}" to Tracker`);
+                if (t.application_id) navigate(`/tracker/applications/${t.application_id}`);
+              }}
+            >
+              Track this job
+            </Button>
+          )}
+          {p.status !== "tracked" ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const prev: "new" | "saved" | "dismissed" = p.status === "tracked" ? "new" : p.status;
+                  const next = prev === "saved" ? "new" : "saved";
+                  m.setStatus.mutate({ id: p.id, status: next });
+                  toast.push(next === "saved" ? `Saved "${p.title}"` : `Unsaved "${p.title}"`, {
+                    label: "Undo",
+                    onClick: () => m.setStatus.mutate({ id: p.id, status: prev }),
+                  });
+                }}
+              >
+                {p.status === "saved" ? "Unsave" : "Save"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  const prev: "new" | "saved" | "dismissed" = p.status === "tracked" ? "new" : p.status;
+                  const next = prev === "dismissed" ? "new" : "dismissed";
+                  m.setStatus.mutate({ id: p.id, status: next });
+                  toast.push(next === "dismissed" ? `Dismissed "${p.title}"` : `Restored "${p.title}"`, {
+                    label: "Undo",
+                    onClick: () => m.setStatus.mutate({ id: p.id, status: prev }),
+                  });
+                }}
+              >
+                {p.status === "dismissed" ? "Restore" : "Dismiss"}
+              </Button>
+            </>
+          ) : null}
+          {p.url ? (
+            <a className="btn btn-ghost btn-sm" href={webHref(p.url)} target="_blank" rel="noopener noreferrer">
+              <ExternalIcon />
+              Open posting
+            </a>
+          ) : null}
+        </div>
+      </div>
+
+      {!p.filter.passed ? (
+        <Notice tone="info">
+          <strong>Filtered out:</strong> {p.filter.reasons.join(" ")}
+        </Notice>
+      ) : null}
+
+      {sd ? (
+        <div className="stack-sm">
+          <div className="row-between">
+            <h3>Fit: {sd.score}/100</h3>
+            <div className="row">
+              {aiOn ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  busy={ai.score.isPending && ai.score.variables?.method === "ai"}
+                  onClick={() => ai.score.mutate({ postingId: p.id, method: "ai" })}
+                >
+                  {sd.method === "ai" ? "Rescore with AI" : "Score with AI"}
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                busy={ai.score.isPending && ai.score.variables?.method === "rules"}
+                onClick={() => ai.score.mutate({ postingId: p.id, method: "rules" })}
+              >
+                Rescore
+              </Button>
+            </div>
+          </div>
+          {sd.summary ? <p className="small">{sd.summary}</p> : null}
+          {sd.matched.length ? (
+            <div className="stack-sm">
+              <p className="section-title">Matched</p>
+              <ul className="reason-list ok small">
+                {sd.matched.map((item, i) => (
+                  <li key={i}>
+                    {item.requirement}
+                    {item.evidence.length ? <span className="muted"> - {item.evidence.join("; ")}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {sd.gaps.length ? (
+            <div className="stack-sm">
+              <p className="section-title">Gaps</p>
+              <ul className="reason-list gap small">
+                {sd.gaps.map((g, i) => (
+                  <li key={i}>{g}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {sd.red_flags.length ? (
+            <div className="stack-sm">
+              <p className="section-title">Red flags</p>
+              <ul className="reason-list flag small">
+                {sd.red_flags.map((g, i) => (
+                  <li key={i}>{g}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="stack-sm">
+        <h3>Description</h3>
+        <pre className="plain-text posting-description">{p.description || "No description was provided."}</pre>
+      </div>
+
+      <PostingExtras posting={p} />
+    </aside>
   );
 }
 
@@ -169,80 +490,70 @@ export function PostingLabels({ labels }: { labels: Posting["labels"] | undefine
 }
 
 export function postingFacts(p: Posting): string[] {
+  const mode = p.work_mode ? (MODE_LABEL[p.work_mode] ?? "") : "";
+  const loc = p.location.trim();
+  const skipMode = Boolean(mode && loc && loc.toLowerCase() === mode.toLowerCase());
   return [
     p.company,
-    p.location,
-    p.work_mode ? (MODE_LABEL[p.work_mode] ?? "") : "",
+    loc,
+    skipMode ? "" : mode,
     formatPay(p),
     p.shifts.length ? SHIFT_OPTIONS.filter((s) => p.shifts.includes(s.value)).map((s) => s.label).join(", ") + " shift" : "",
     p.clearance ? `${CLEARANCE_LABEL[p.clearance] ?? p.clearance} clearance` : "",
   ].filter((x): x is string => Boolean(x));
 }
 
-function PostingCard({ posting: p }: { posting: Posting }) {
-  const m = useDiscoveryMutations();
-  const navigate = useNavigate();
+function postingMetaLine(p: Posting): string {
+  return [
+    p.sources.join(", "),
+    p.posted_at ? `posted ${formatDate(p.posted_at.slice(0, 10))}` : "",
+    p.closes_on ? `closes ${formatDate(p.closes_on)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function PostingCard({
+  posting: p,
+  selected,
+  onSelect,
+}: {
+  posting: Posting;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const meta = postingMetaLine(p);
   return (
-    <li className={`posting${p.filter.passed ? "" : " posting-filtered"}`}>
+    <li
+      className={`posting${p.filter.passed ? "" : " posting-filtered"}${selected ? " is-selected" : ""}`}
+      onClick={onSelect}
+    >
       <div className="posting-main">
         <ScoreBadge score={p.score} />
         <div className="posting-text">
           <div className="entry-title-row">
-            <Link to={`/jobs/postings/${p.id}`} className="posting-title">
+            <Link
+              to={`/jobs/postings/${p.id}`}
+              className="posting-title"
+              onClick={(e) => {
+                if (window.innerWidth > 1080 && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                  e.preventDefault();
+                  onSelect();
+                }
+              }}
+            >
               {p.title}
             </Link>
-            {p.filter.preferred ? <span className="badge badge-ok">Preferred company</span> : null}
+            {p.filter.preferred ? <span className="badge badge-ok">Preferred</span> : null}
             <PayVsTarget value={p.filter.pay_vs_target} />
             {p.status === "tracked" ? <span className="badge">In tracker</span> : null}
             {p.freshness === "closed" ? <span className="badge badge-warn">Closed</span> : null}
           </div>
-          <p className="muted small">{postingFacts(p).join(" · ")}</p>
+          <p className="posting-meta">{postingFacts(p).join(" · ")}</p>
           <PostingLabels labels={p.labels} />
           {p.filter.reasons.length ? <p className="small text-danger">{p.filter.reasons.join(" ")}</p> : null}
           <FreshnessNote posting={p} />
-          {p.score?.summary ? <p className="small">{p.score.summary}</p> : null}
-          <p className="muted small">
-            {p.sources.join(", ")}
-            {p.posted_at ? ` · posted ${formatDate(p.posted_at.slice(0, 10))}` : ""}
-            {p.closes_on ? ` · closes ${formatDate(p.closes_on)}` : ""}
-          </p>
-        </div>
-        <div className="entry-actions posting-actions">
-          {p.status === "tracked" && p.application_id ? (
-            <Button variant="ghost" onClick={() => navigate(`/tracker/applications/${p.application_id}`)}>
-              Open in tracker
-            </Button>
-          ) : (
-            <>
-              <Button
-                variant="ghost"
-                onClick={async () => {
-                  const tracked = await m.track.mutateAsync(p.id);
-                  if (tracked.application_id) navigate(`/tracker/applications/${tracked.application_id}`);
-                }}
-              >
-                Track
-              </Button>
-              {p.status === "saved" ? (
-                <Button variant="ghost" onClick={() => m.setStatus.mutate({ id: p.id, status: "new" })}>
-                  Unsave
-                </Button>
-              ) : (
-                <Button variant="ghost" onClick={() => m.setStatus.mutate({ id: p.id, status: "saved" })}>
-                  Save
-                </Button>
-              )}
-              {p.status === "dismissed" ? (
-                <Button variant="ghost" onClick={() => m.setStatus.mutate({ id: p.id, status: "new" })}>
-                  Restore
-                </Button>
-              ) : (
-                <Button variant="ghost" onClick={() => m.setStatus.mutate({ id: p.id, status: "dismissed" })}>
-                  Dismiss
-                </Button>
-              )}
-            </>
-          )}
+          {meta ? <p className="posting-meta">{meta}</p> : null}
         </div>
       </div>
     </li>

@@ -64,7 +64,7 @@ function ItemRow({ doc, item }: { doc: DocDetail; item: DocItem }) {
         <>
           <div className="doc-item-main">
             <p className="doc-item-text">{item.text}</p>
-            <span className={`badge ${s.cls}`}>{s.label}</span>
+            {item.status !== "linked" ? <span className={`badge ${s.cls}`}>{s.label}</span> : null}
           </div>
           {item.reason && item.status !== "linked" ? <p className="small text-danger">{item.reason}</p> : null}
           <div className="row doc-item-actions">

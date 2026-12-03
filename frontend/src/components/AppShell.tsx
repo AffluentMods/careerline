@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import type { User } from "../lib/api";
 import { useAuthStatus, useSignOut } from "../lib/auth";
 import { localToday, useTrackerSummary } from "../lib/tracker";
 import { useSummary } from "../lib/vault";
 import { useTheme, type ThemeChoice } from "../lib/theme";
+import { CommandPalette } from "./CommandPalette";
 import {
   BoardIcon,
   ChartIcon,
@@ -32,16 +33,36 @@ interface NavItem {
   end?: boolean;
 }
 
-const NAV: NavItem[] = [
-  { to: "/", label: "Today", icon: HomeIcon, end: true },
-  { to: "/vault", label: "Career Vault", icon: VaultIcon },
-  { to: "/jobs", label: "Jobs", icon: SearchIcon },
-  { to: "/tracker", label: "Tracker", icon: BoardIcon },
-  { to: "/materials", label: "Materials", icon: DocIcon },
-  { to: "/interview", label: "Interview prep", icon: MicIcon },
-  { to: "/assistant", label: "Assistant", icon: ChatIcon },
-  { to: "/insights", label: "Insights", icon: ChartIcon },
-  { to: "/guide", label: "Guide", icon: GuideIcon },
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: "Workspace",
+    items: [
+      { to: "/", label: "Today", icon: HomeIcon, end: true },
+      { to: "/jobs", label: "Jobs", icon: SearchIcon },
+      { to: "/tracker", label: "Tracker", icon: BoardIcon },
+    ],
+  },
+  {
+    label: "Career",
+    items: [
+      { to: "/vault", label: "Career Vault", icon: VaultIcon },
+      { to: "/materials", label: "Materials", icon: DocIcon },
+      { to: "/interview", label: "Interview prep", icon: MicIcon },
+    ],
+  },
+  {
+    label: "Tools",
+    items: [
+      { to: "/assistant", label: "Assistant", icon: ChatIcon },
+      { to: "/insights", label: "Insights", icon: ChartIcon },
+      { to: "/guide", label: "Guide", icon: GuideIcon },
+    ],
+  },
 ];
 
 const THEMES: { value: ThemeChoice; label: string; icon: ComponentType }[] = [
@@ -54,6 +75,7 @@ export function AppShell({ user }: { user: User }) {
   const location = useLocation();
   // The mobile menu stays open only on the page where it was opened, so it closes on navigation.
   const [openOn, setOpenOn] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const open = openOn === location.pathname;
   const setOpen = (next: boolean) => setOpenOn(next ? location.pathname : null);
   const [theme, setTheme] = useTheme();
@@ -67,6 +89,17 @@ export function AppShell({ user }: { user: User }) {
     "/vault": { n: review, label: `${review} drafts to review` },
     "/tracker": { n: due, label: `${due} due today or overdue` },
   };
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div className="shell" data-nav-open={open || undefined}>
@@ -86,28 +119,55 @@ export function AppShell({ user }: { user: User }) {
         <span className="brand">
           <Logo size={24} /> CareerLine
         </span>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ marginLeft: "auto" }}
+          aria-label="Quick jump"
+          title="Quick jump (Ctrl+K)"
+          onClick={() => setPaletteOpen(true)}
+        >
+          <SearchIcon />
+        </button>
       </header>
 
       <aside id="sidebar" className="sidebar">
         <div className="brand brand-lg">
           <Logo /> <span>CareerLine</span>
         </div>
-        <nav aria-label="Main">
-          <ul className="nav-list">
-            {NAV.map(({ to, label, icon: IconC, end }) => (
-              <li key={to}>
-                <NavLink to={to} end={end} className="nav-link">
-                  <IconC />
-                  <span>{label}</span>
-                  {counts[to]?.n ? (
-                    <span className="nav-count" aria-label={counts[to].label} title={counts[to].label}>
-                      {counts[to].n}
-                    </span>
-                  ) : null}
-                </NavLink>
-              </li>
-            ))}
-          </ul>
+
+        <button
+          type="button"
+          className="sidebar-search"
+          onClick={() => setPaletteOpen(true)}
+          aria-label="Quick jump to any screen"
+        >
+          <SearchIcon />
+          <span>Jump to...</span>
+          <kbd className="kbd">Ctrl K</kbd>
+        </button>
+
+        <nav aria-label="Main" className="nav-groups">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              <p className="nav-group-label">{group.label}</p>
+              <ul className="nav-list">
+                {group.items.map(({ to, label, icon: IconC, end }) => (
+                  <li key={to}>
+                    <NavLink to={to} end={end} className="nav-link">
+                      <IconC />
+                      <span>{label}</span>
+                      {counts[to]?.n ? (
+                        <span className="nav-count" aria-label={counts[to].label} title={counts[to].label}>
+                          {counts[to].n}
+                        </span>
+                      ) : null}
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </nav>
 
         <div className="sidebar-foot">
@@ -155,6 +215,8 @@ export function AppShell({ user }: { user: User }) {
         ) : null}
         <Outlet />
       </main>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   );
 }

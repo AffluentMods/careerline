@@ -111,15 +111,21 @@ function QuestionItem({ prep, q }: { prep: Prep; q: Question }) {
         <p className="entry-title">{q.question}</p>
         <p className="muted small">{q.why}</p>
         {q.story_ids.length ? (
-          <p className="small">
-            Use: {q.story_ids.map((id) => prep.stories[id] ?? "a story").join("; ")}
-          </p>
+          <div className="story-pills" aria-label="Matched STAR stories">
+            {q.story_ids.map((id) => (
+              <span key={id} className="chip">
+                {prep.stories[id] ?? "STAR story"}
+              </span>
+            ))}
+          </div>
         ) : (
           <p className="small muted">No matching story yet.</p>
         )}
-        <button className="link-btn small" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? "Close notes" : q.notes ? "Edit notes" : "Add notes"}
-        </button>
+        <div className="question-item-foot">
+          <Button variant="secondary" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Close notes" : q.notes ? "Edit notes" : "Add notes"}
+          </Button>
+        </div>
         {open ? (
           <div className="stack-sm">
             <TextAreaField label="Your notes" rows={3} maxLength={5000} value={notes} onChange={(e) => setNotes(e.target.value)} />
