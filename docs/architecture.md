@@ -136,7 +136,7 @@ erDiagram
 
 - **Same isolation pattern as the vault:** every cross-table reference is a composite foreign key on `(user_id, ...)`. Optional links (reminder to contact, attachment to event) can't use a column-specific `SET NULL` through SQLAlchemy, so the service clears them in the same transaction before deleting the target. Deleting a contact keeps its reminders; deleting a timeline entry keeps its files.
 - **Stage history** is written by the server on every stage change (`kind = stage_change`, data `{from, to}`) and can't be edited or deleted through the API. Phase 8's funnel analytics will be built on it.
-- **Agenda.** `GET /tracker/agenda?today=YYYY-MM-DD&days=N` merges open reminders, apply-by dates (open applications only), offer deadlines (applications in Offer), and referral follow-ups (unless submitted or declined). Dates are the browser's local calendar dates; the server stores no time zone yet.
+- **Agenda.** `GET /tracker/agenda?today=YYYY-MM-DD&days=N` merges open reminders, apply-by dates (open applications only), offer deadlines (applications in Offer), and referral follow-ups (unless submitted or declined). Without `today`, the server uses the user's own time zone (`localtime.py`). `GET /tracker/calendar.ics` gives the same things as a calendar file (`ics.py`).
 - **Attachments** are stored in Postgres as AES-GCM ciphertext (`FieldCipher.encrypt_bytes`, context `user:{id}:attachment:{id}`), so `.env` + `.localdata/` remain everything needed to move or back up the app. Listing queries defer the content column, so file bytes are only read on download.
 - **Offers.** Money is stored as integer cents with an ISO currency. Yearly and hourly equivalents use hours per week × 52 and are computed on the server (the UI mirrors the same formula for previews).
 
@@ -158,9 +158,11 @@ sequenceDiagram
 ```
 
 - **One queue, in Postgres.** A partial unique index on `dedupe_key` (while queued or running) stops duplicates; re-enqueueing moves a queued job earlier. Stale running jobs are re-queued after 15 minutes. `PermanentError` fails a job without retrying (for example, a source whose key was rejected).
-- **De-duplication.** A posting's fingerprint is its normalized company, title, and location. The same job from two sources becomes one posting with two *sightings*; later sightings fill in fields the first one lacked.
-- **Filters are evaluated, not stored.** `evaluate(posting, filters)` returns pass/fail, reasons, pay versus target, and distance, so changing a filter takes effect at once.
-- **Maintenance** runs daily: postings older than 60 days that you never saved or tracked are removed, along with old finished jobs and rate-limit rows.
+- **De-duplication.** A posting's fingerprint is its normalized company, title, and city. Two openings that share it but differ in state, or in the ID their source gives them, get a variant of it. The same job from two sources becomes one posting with two *sightings*; later sightings fill in fields the first one lacked.
+- **Filter results are stored with a revision.** `evaluate(posting, filters)` returns pass/fail, reasons, pay versus target, and distance. `refresh_filters` redoes the results whose `filter_rev` doesn't match the user's current filters, so lists can be counted and paged in SQL and a changed filter still takes effect at once.
+- **Closing and reopening.** For complete company boards, a job that is no longer listed is closed, unless most of the board vanished at once (then it waits for the next fetch to agree). `changes` on a posting keeps the last few differences in title, pay, and closing date.
+- **Places.** `places.py` looks up a U.S. city's coordinates in `us_places.txt.gz` (Census Bureau, public domain, rebuilt with `scripts/build_places.py`).
+- **Maintenance** runs daily: postings older than 60 days that you never saved or tracked are removed, along with old finished jobs, rate-limit rows, notification logs (180 days), AI run records (400 days), and audit entries (2 years).
 
 ## AI
 
@@ -172,7 +174,7 @@ sequenceDiagram
 
 ## Materials
 
-A document's content is JSON: sections of *items*, each with text, cited fact IDs, a status (`linked`, `flagged`, `approved`), and the reasons for a flag. The rule builder assembles a resume straight from the vault; the AI builder may only choose and reword facts, and its output is checked line by line (`check()`): cited IDs must exist and be usable, numbers must appear in the cited facts, and uncited cover-letter paragraphs may not make claims. Export (`DOCX` via python-docx, `PDF` via ReportLab) is refused while any item is flagged.
+A document's content is JSON: sections of *items*, each with text, cited fact IDs, a status (`linked`, `flagged`, `approved`), and the reasons for a flag. The rule builder assembles a resume straight from the vault; the AI builder may only choose and reword facts, and its output is checked line by line (`factcheck.py`): cited IDs must exist and be usable, numbers must appear in the cited facts, and uncited cover-letter paragraphs may not make claims. Export (`DOCX` via python-docx, `PDF` via ReportLab) is refused while any item is flagged or its facts changed since. PDFs use the standard fonts, or the bundled DejaVu Sans when the text needs more letters.
 
 ## Assistant and interview prep
 

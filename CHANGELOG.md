@@ -4,11 +4,52 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Undo.** Deleting something, or dismissing a job, can be taken back for a few seconds.
+- **Unfinished forms are kept.** If you leave or reload part way through a form, what you typed is still there. It stays in your browser and is cleared when you save or sign out.
+- **Jobs**: select several at once to save or dismiss them, sort and search with an address you can bookmark or share between your devices, and load long lists a page at a time.
+- **Interview alerts.** A notification before each interview, and before reminders that have a time (one hour by default). Settings, Notifications.
+- **What changed on a job**: reopened, pay added or changed, and a new closing date show on the job and in the digest.
+- **Distance for most U.S. jobs.** City locations are looked up in a list that comes with CareerLine (public domain, from the Census Bureau).
+- **Calendar file.** Download your interviews, reminders, and deadlines as an .ics file for any calendar app.
+- **What I sent.** Moving an application to Applied can save an exact PDF copy of the resume and cover letter you used.
+- **Edit resumes further**: add a line from your vault or your own words, move lines and sections, hide a line and bring it back, and rename a document. Versions for the same job are numbered.
+- **Account**: change your sign-in email, delete your account and everything in it, and see recent security activity. The person who runs the server can reset a forgotten password with `python -m careerline.auth reset-password` ([operations](docs/operations.md)).
+- **A second copy of each backup** in another folder, such as a network drive (`CAREERLINE_BACKUP_COPY_DIR`), and a notification to the owner when a backup fails.
+- **Your own AI prices** for models CareerLine has no price for, so the monthly budget works with any provider.
+
+### Security
+- The rate limits on sign-in and two-step codes hold when many requests arrive at once, a two-step or recovery code can't be used twice at the same moment, and answers say when to try again.
+- Changing the AI provider or its address removes the saved key, so a key is never sent to a different company.
+- A request that is redirected to another site no longer takes its keys with it, each request has an overall time limit, and sites that forbid automated visits stay off limits when a link redirects to them.
+- Error pages carry the same security headers as every other page.
+- Backups are encrypted as they are written; nothing unencrypted touches the disk.
+- The assistant's proposals show the complete text of everything that would be saved.
+- Every change is scanned for secrets, build steps and base images are pinned, and dependencies are updated by a weekly check.
+
 ### Fixed
+- **The fact check catches more**: numbers written as words, changed units, and facts that were edited after a document was written. Lines like that must be looked at again before export.
+- PDFs show accented, Greek, and Cyrillic letters. Chinese, Japanese, Korean, Hebrew, and Arabic text needs the Word file, and CareerLine says so.
+- Two different openings with the same title in the same city are no longer merged into one, and the same job in "Seattle" and "Seattle, WA" is.
+- Jobs taken off a company's own board are marked closed, jobs past their closing date leave your matches, and a closed job that comes back is reopened.
+- Pay, clearance, and work mode are read more carefully ("no clearance required", "not remote").
+- A score that rests on very little text is marked as limited and never shows as a strong match.
+- One slow or broken source, job, or alert no longer holds up the rest, and a source that fails says why.
+- "Today" follows your time zone everywhere, including for due dates and AI agents.
+- An application with an interview or follow-up ahead is no longer listed as gone quiet.
+- When your session ends you're asked to sign in and brought back to where you were.
+- An export made by an older version no longer brings every job in a second time after it's imported.
 - Workday career sites: when a site answers "slow down" (HTTP 429), CareerLine waits (as long as the site asks, up to a minute) and tries once more, and stops opening job pages for that run instead of failing the source. Sources added at the same moment no longer fail together.
 - A new source left with its default name ("Workday career site (Boeing, MultiCare...)", "Greenhouse job board"...) is named after the company you enter.
 
+### Upgrading
+- Two database migrations (0015 for jobs and alerts, 0016 for documents and AI prices). They run automatically. Take a backup first.
+- Fit scores show as out of date once and are worked out again. Some lines in documents you already have may be flagged by the stricter fact check.
+- If you set a monthly AI budget for a model CareerLine has no price for, enter the price in Settings, AI. AI calls wait until you do.
+- Daily cleanup now also removes notification logs after 180 days, AI call records after 400 days, and security activity after 2 years.
+
 ### Changed
+- AI scores at most 50 new jobs per run and about 200 a day, newest first, so one large source can't use up a budget.
 - **A redesigned interface on every screen, in light, dark, and phone layouts.** Each page opens with one sentence on where things stand and one main action, and forms open in a side drawer. Addresses and bookmarks keep working. What moved:
   - **Today** puts one thing to do first at the top, then this week, your pipeline, and new matches.
   - **Jobs**: Sources, Filters, and Employers are now under **Search setup**. Weak matches are grouped at the bottom of the list and can be dismissed together. "Why it fits" sets what the job asks for beside your proof.

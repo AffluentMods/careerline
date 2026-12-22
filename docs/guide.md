@@ -48,7 +48,7 @@ The mailbox is opened read-only over TLS: nothing is marked read, moved, or dele
 
 **Add a job** you found elsewhere: paste a link (read once, if the site allows it) or paste the text.
 
-**Is it still open?** CareerLine re-checks the jobs you care about: saved and tracked jobs once a day, and new jobs that score at or above your match threshold (Settings → Notifications) every three days. A job is marked closed when its page is gone, redirects to a general careers page, or says so ("no longer accepting applications" and similar). Closed jobs move to the **Closed** tab in Jobs with the reason. Nothing is deleted: if the job is in your tracker, its application gets a note so you can decide what to do. Sites whose robots.txt forbids automated visits (LinkedIn, Indeed, GovernmentJobs...) are never fetched; those jobs show "Not checked" and when a source or alert email last listed them. The closed-page phrases live in `backend/careerline/discovery/closed_markers.json`, so new ones can be added without code changes.
+**Is it still open?** CareerLine re-checks the jobs you care about: saved and tracked jobs once a day, and new jobs that score at or above your match threshold (Settings → Notifications) every three days. A job is marked closed when its page is gone, redirects to a general careers page, or says so ("no longer accepting applications" and similar). A job that a company takes off its own board closes too, and a job past its closing date leaves your matches. Closed jobs move to the **Closed** tab in Jobs with the reason; one that comes back is reopened. When a job is reopened, or its pay or closing date changes, the job and the next digest say so. Nothing is deleted: if the job is in your tracker, its application gets a note so you can decide what to do. Sites whose robots.txt forbids automated visits (LinkedIn, Indeed, GovernmentJobs...) are never fetched; those jobs show "Not checked" and when a source or alert email last listed them. The closed-page phrases live in `backend/careerline/discovery/closed_markers.json`, so new ones can be added without code changes.
 
 ## 3. Score and decide
 
@@ -56,6 +56,8 @@ Each posting gets a **fit score** from 0 to 100, labeled Strong (80 and up), Pos
 
 - **By keywords** works offline and is always available.
 - **(AI)** With a provider set up in Settings → AI (Claude, an OpenAI-compatible API, or a local Ollama), new matches are scored by the model. The model sees only your verified facts and the posting, which is marked as untrusted data. Settings → AI shows each call's tokens and estimated cost and enforces your monthly budget. An option (on by default) removes email addresses, phone numbers, and street addresses before text goes to a hosted provider.
+
+A score marked **limited** rests on very little text; paste the full description for a better one. New jobs are scored by AI at most 50 per run and about 200 a day, newest first.
 
 Scores are redone automatically when your vault changes.
 
@@ -68,17 +70,25 @@ Change any weight from −30 to +30. Saving re-applies them to every job at once
 
 ## 4. Tailor materials
 
-**Get ready to apply** on a posting, and **For this job** on a tracked application, list the resume, cover letter, and interview prep with the state of each. Choose **Write** to start one, or **(AI)** the "with AI" version from its menu. Every line cites the vault facts it came from; click a line in the preview to see them, edit it, or remove it. A line is **flagged** when it cites no verified fact, or contains a number that isn't in the facts it cites. Edit it, approve it as true, or remove it: export stays locked until nothing is flagged.
+**Get ready to apply** on a posting, and **For this job** on a tracked application, list the resume, cover letter, and interview prep with the state of each. Choose **Write** to start one, or **(AI)** the "with AI" version from its menu. Every line cites the vault facts it came from; click a line in the preview to see them, edit it, or remove it. A line is **flagged** when it cites no verified fact, or contains a number that isn't in the facts it cites. A line whose fact you changed since is marked too. Edit it, approve it as true, or remove it: export stays locked until nothing is flagged.
 
 **(AI) Second opinion.** Documents written with AI get a second, independent pass that reads the draft like a recruiter skimming it: vague lines, filler, and missing keywords. It rewrites only the lines that clearly get better, and a rewrite is applied only if it passes the same fact check (a rewrite that adds a number your facts don't have is thrown away and listed as rejected). It also lists what the job asks for that your facts support but the draft doesn't show, and the real gaps that it won't fake. Use **Get** beside **Second opinion** on any document written for a job, and **Again** to repeat it.
 
 **Screening software check.** Screening software doesn't look at the page; it pulls the text out of the file. **Run** does the same with the PDF (or the Word file) and shows: whether your name and every contact detail come through as text, garbled characters, whether the sections read in order, page count, and **keyword match**: which of the posting's skills and terms the file covers, which are in your vault but not on this page (worth adding), and which aren't in your facts at all (gaps; don't add them unless they're true). **What the software reads** shows the extracted text.
 
+**Edit the resume.** Add a line from your vault or in your own words, move it up or down, or hide it and bring it back later. Hidden lines are never exported. You can rename a document, and versions written for the same job are numbered.
+
+PDFs show Latin, Greek, and Cyrillic letters. For Chinese, Japanese, Korean, Hebrew, or Arabic text, use the Word file.
+
 **Compare with master** shows a tailored resume next to your master resume. **Download PDF** is at the top; the menu beside it has the Word file and saves either one to the application's timeline.
 
 ## 5. Track applications
 
-**Track this job** creates an application with a copy of the posting. Move it through Saved → Applied → Screening → Interviewing → Offer (and Accepted, Rejected, or Withdrawn). Drag the card on the board, or use its menu. Each stage change is recorded on the timeline; add notes, what you sent, interviews, and calls, with files. Contacts, referrals, reminders, and the Agenda tab keep follow-ups from slipping. **Offers** compares offers side by side.
+**I'm applying** creates an application with a copy of the posting. Move it through Saved → Applied → Screening → Interviewing → Offer (and Accepted, Rejected, or Withdrawn). Drag the card on the board, or use its menu. Each stage change is recorded on the timeline; add notes, what you sent, interviews, and calls, with files. Contacts, referrals, reminders, and the Agenda tab keep follow-ups from slipping. **Offers** compares offers side by side.
+
+**What you sent.** When you move an application to Applied, you can save the exact resume and cover letter as PDF copies on it. They don't change if you edit the document later.
+
+**Calendar.** The Agenda tab has a calendar file (.ics) with your interviews, reminders, and deadlines for any calendar app. It's a download, not a live link, so get a new one when things change.
 
 **Follow-ups.** An open application (Applied, Screening, or Interviewing) with no news for 10 days shows up under **Gone quiet** on the Agenda tab and on Today. **Follow up** drafts a short, polite note: greeting your recruiter or hiring-manager contact by name if you've added one, mentioning the role and when you applied, asking about the timeline. **(AI)** "Write it with AI" can work in one relevant point, but only from the resume and cover letter linked to that application (what the employer already has); a number that isn't in them is flagged. CareerLine never sends email: **Open in email** opens the draft in your own email app, and **I sent it** records it on the timeline. It suggests at most two follow-ups per application.
 
@@ -106,11 +116,11 @@ Each chart has a **Show table** button.
 
 ## 9. Stay informed
 
-Settings → **Notifications**: a 6am digest (new matches with pay, location, distance and source, jobs closing within a week, jobs that closed, sources with errors, and what's due), alerts for strong new matches, and **closing soon** reminders (3 days and 1 day before a saved or tracked job's closing date, at your digest hour in your time zone), by email (your own Gmail or other account with an app password, or the server's mail server), ntfy push (ntfy.sh or your own server), or a Discord, Slack, or JSON webhook. See [operations](operations.md#notifications) for setting up each channel.
+Settings → **Notifications**: a 6am digest (new matches with pay, location, distance and source, jobs closing within a week, jobs that closed, sources with errors, and what's due), alerts for strong new matches, and **closing soon** reminders (3 days and 1 day before a saved or tracked job's closing date, at your digest hour in your time zone), and a heads-up before interviews and reminders that have a time (an hour before, or what you choose), by email (your own Gmail or other account with an app password, or the server's mail server), ntfy push (ntfy.sh or your own server), or a Discord, Slack, or JSON webhook. See [operations](operations.md#notifications) for setting up each channel.
 
 ## 10. Keep your data safe
 
-- Settings → **Security**: two-factor authentication, active sessions, password, and linked single sign-on accounts.
+- Settings → **Security**: two-factor authentication, active sessions, password, linked single sign-on accounts, your sign-in email, recent security activity, and deleting your account. Forgot your password? The person who runs the server can [reset it](operations.md).
 - Settings → **Data**: download everything as a zip (after confirming your password), import an export into an empty account, and (owner only) see backups and back up now.
 
 See [operations](operations.md) for backups, restores, and moving to another server.
