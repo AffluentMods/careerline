@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { usePostings } from "../lib/discovery";
+import { localToday, STAGE_LABEL, useAgenda, useApplications, useContacts } from "../lib/tracker";
 import { CloseIcon, SearchIcon } from "./icons";
 
 interface PaletteItem {
   id: string;
   label: string;
+  sub?: string;
   group: string;
   to: string;
   keywords?: string;
 }
 
-const ITEMS: PaletteItem[] = [
+const STATIC_ITEMS: PaletteItem[] = [
   { id: "today", label: "Today", group: "Workspace", to: "/", keywords: "home overview dashboard" },
   { id: "jobs-matches", label: "Jobs: Matches", group: "Workspace", to: "/jobs/matches", keywords: "postings feed" },
   { id: "jobs-saved", label: "Jobs: Saved", group: "Workspace", to: "/jobs/saved" },
@@ -52,13 +55,73 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
 
+  const apps = useApplications();
+  const postings = usePostings("matches");
+  const contacts = useContacts();
+  const agenda = useAgenda(localToday(), 60);
+
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return ITEMS;
-    return ITEMS.filter((item) =>
-      `${item.label} ${item.group} ${item.keywords ?? ""}`.toLowerCase().includes(q),
-    );
-  }, [query]);
+    if (!q) return STATIC_ITEMS;
+
+    const results: PaletteItem[] = [];
+
+    for (const a of apps.data ?? []) {
+      if (`${a.title} ${a.company} ${a.location} ${STAGE_LABEL[a.stage]}`.toLowerCase().includes(q)) {
+        results.push({
+          id: `app-${a.id}`,
+          label: a.title,
+          sub: [a.company, STAGE_LABEL[a.stage]].filter(Boolean).join(" · "),
+          group: "Applications",
+          to: `/tracker/applications/${a.id}`,
+        });
+      }
+    }
+
+    for (const p of postings.data?.items ?? []) {
+      if (`${p.title} ${p.company} ${p.location}`.toLowerCase().includes(q)) {
+        results.push({
+          id: `job-${p.id}`,
+          label: p.title,
+          sub: [p.company, p.score ? `Fit ${p.score.score}` : ""].filter(Boolean).join(" · "),
+          group: "Jobs",
+          to: `/jobs/postings/${p.id}`,
+        });
+      }
+    }
+
+    for (const r of agenda.data ?? []) {
+      if (`${r.title} ${r.company} ${r.application_title}`.toLowerCase().includes(q)) {
+        results.push({
+          id: `rem-${r.source}-${r.id}`,
+          label: r.title,
+          sub: [r.company, r.due_on].filter(Boolean).join(" · "),
+          group: "Reminders",
+          to: r.application_id ? `/tracker/applications/${r.application_id}` : "/tracker/agenda",
+        });
+      }
+    }
+
+    for (const c of contacts.data ?? []) {
+      if (`${c.name} ${c.company} ${c.title}`.toLowerCase().includes(q)) {
+        results.push({
+          id: `con-${c.id}`,
+          label: c.name,
+          sub: [c.title, c.company].filter(Boolean).join(", "),
+          group: "Contacts",
+          to: "/tracker/contacts",
+        });
+      }
+    }
+
+    for (const item of STATIC_ITEMS) {
+      if (`${item.label} ${item.group} ${item.keywords ?? ""}`.toLowerCase().includes(q)) {
+        results.push(item);
+      }
+    }
+
+    return results.slice(0, 24);
+  }, [query, apps.data, postings.data, agenda.data, contacts.data]);
 
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -96,7 +159,7 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
             ref={inputRef}
             type="text"
             className="palette-input"
-            placeholder="Search or jump to..."
+            placeholder="Search jobs, applications, contacts, or screens..."
             aria-label="Search or jump to"
             value={query}
             onChange={(e) => {
@@ -122,7 +185,7 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
         </div>
         <ul className="palette-list" role="listbox">
           {matches.length === 0 ? (
-            <li className="palette-empty muted small">No matching screens.</li>
+            <li className="palette-empty muted small">No matching results.</li>
           ) : (
             matches.map((item, idx) => (
               <li key={item.id} role="option" aria-selected={idx === safeIndex}>
@@ -132,7 +195,10 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => go(item)}
                 >
-                  <span>{item.label}</span>
+                  <span>
+                    {item.label}
+                    {item.sub ? <span className="muted small"> · {item.sub}</span> : null}
+                  </span>
                   <span className="palette-group">{idx === safeIndex ? "Press Enter to open" : item.group}</span>
                 </button>
               </li>

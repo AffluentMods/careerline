@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - A new source left with its default name ("Workday career site (Boeing, MultiCare...)", "Greenhouse job board"...) is named after the company you enter.
 
 ### Changed
+- Full interface redesign across all screens: deep forest-green sidebar with 3-group navigation, bottom account menu (Theme + Sign out), mobile 5-tab bottom bar + More sheet, redesigned Today two-column dashboard, flush Jobs split view with weak-match grouping and slide-over Add job / Search setup drawers, Tracker board with overflow stage menus and closed toggle, horizontal application progress path, Career Vault left section index with inline draft verification banner, clean Materials table and Interview prep rows, two-column Assistant setup, split Auth proof layout, and global search across jobs, applications, reminders, contacts, and screens in the command palette.
 - The Workday source says what it can see: a Workday sitemap lists the employer's 100 newest jobs, so it catches new postings as they appear, not every opening.
 
 ## [1.4.0] - 2026-12-03
