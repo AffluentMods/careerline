@@ -707,7 +707,7 @@ async def api_reference(ctx: Ctx, a: ApiReference) -> Any:
             "note": "Call again with path_prefix for the fields of an endpoint. Paths with "
             "{braces} take ids.",
             "endpoints": [
-                f"{method.upper()} {path}: {op.get('summary', '')}"
+                f"{method.upper()} {path} - {op.get('summary', '')}"
                 for path, ops in paths.items()
                 for method, op in ops.items()
                 if method in _HTTP_METHODS
