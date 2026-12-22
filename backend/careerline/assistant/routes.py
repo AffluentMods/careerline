@@ -192,7 +192,9 @@ async def extract_attachment(
     if declared in TEXT_MIMES:
         if b"\x00" in data[:4096]:
             raise ApiError(
-                415, "unsupported_file", "Upload a PDF, Word (.docx), text (.txt), or Markdown (.md) file."
+                415,
+                "unsupported_file",
+                "Upload a PDF, Word (.docx), text (.txt), or Markdown (.md) file.",
             )
         ext = TEXT_MIMES[declared]
         filename = clean_filename(raw_name, ext)
@@ -210,9 +212,7 @@ async def extract_attachment(
     truncated = len(text) > chat.MAX_ATTACHMENT_CHARS
     if truncated:
         text = text[: chat.MAX_ATTACHMENT_CHARS]
-    return ExtractedFileOut(
-        filename=filename, text=text, char_count=len(text), truncated=truncated
-    )
+    return ExtractedFileOut(filename=filename, text=text, char_count=len(text), truncated=truncated)
 
 
 @router.post("/assistant/conversations/{conv_id}/messages")

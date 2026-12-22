@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-import re
 from typing import Any
 
 from sqlalchemy import func, select
@@ -103,7 +103,9 @@ async def send(
     for a in files:
         safe_name = a.filename.replace("\n", " ").replace("\r", " ").strip()[:160] or "file"
         parts.append(
-            untrusted("uploaded_file", f"Filename: {safe_name}\n\n{a.text}", limit=MAX_ATTACHMENT_CHARS)
+            untrusted(
+                "uploaded_file", f"Filename: {safe_name}\n\n{a.text}", limit=MAX_ATTACHMENT_CHARS
+            )
         )
     stored_text = "\n\n".join(parts)
     seq = await _next_seq(db, conv)
