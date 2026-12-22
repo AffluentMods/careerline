@@ -1,18 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
-/** Entry form and entry display shared by every vault tab and the import review. */
-import { useState, type FormEvent } from "react";
-import { Button, Checkbox, Field, Notice, SelectField, TextAreaField } from "../../components/ui";
+/** The form for a vault fact, and the ways a fact is shown: a line, a block, a chip, and a draft to review. */
+import { useState, type FormEvent, type ReactNode } from "react";
+import { CheckIcon } from "../../components/icons";
+import { Menu, type MenuItem } from "../../components/Menu";
+import {
+  Button,
+  Checkbox,
+  ConfirmRow,
+  Field,
+  Notice,
+  SelectField,
+  SlideDrawer,
+  TextAreaField,
+} from "../../components/ui";
 import { errorMessage, fieldErrors } from "../../lib/api";
+import { webHref } from "../../lib/links";
 import {
   ALLOWED_PARENTS,
   FIELDS,
   KIND_LABEL,
   convertForm,
+  draftClaim,
   entryDates,
   entryState,
   entrySubtitle,
   entryTitle,
   fromForm,
+  metricText,
   parentOptions,
   toForm,
   useVaultMutations,
@@ -87,7 +101,7 @@ export function EntryForm({
   const set = (name: string) => (v: string) => setValues((cur) => ({ ...cur, [name]: v }));
 
   return (
-    <form className="entry-form" onSubmit={submit} noValidate={false}>
+    <form className="stack" onSubmit={submit}>
       {kindChoices ? (
         <SelectField
           label="Kind"
@@ -105,10 +119,9 @@ export function EntryForm({
             maxLength: f.maxLength,
           };
           const hint = errs[f.name] ? <span className="field-error">{errs[f.name]}</span> : f.hint;
-          const wide = f.type === "textarea" ? " span-2" : "";
-          if (f.type === "textarea") {
+                    if (f.type === "textarea") {
             return (
-              <div key={f.name} className={wide}>
+              <div key={f.name} className="span-2">
                 <TextAreaField {...common} hint={hint} onChange={(e) => set(f.name)(e.target.value)} />
               </div>
             );
@@ -144,10 +157,10 @@ export function EntryForm({
             value={parent}
             required={needsParent}
             onChange={(e) => setParent(e.target.value)}
-            placeholder={needsParent ? "Choose…" : "Nothing (stands alone)"}
+            placeholder={needsParent ? "Choose one" : "Nothing (stands alone)"}
             options={parentChoices.map((p) => ({
               value: p.id,
-              label: `${KIND_LABEL[p.kind]}: ${entryTitle(p)}${entrySubtitle(p) ? ` — ${entrySubtitle(p)}` : ""}`,
+              label: `${KIND_LABEL[p.kind]}: ${entryTitle(p)}${entrySubtitle(p) ? `, ${entrySubtitle(p)}` : ""}`,
             }))}
             hint={errs.parent_id}
           />
@@ -170,7 +183,7 @@ export function EntryForm({
         hint="Unticked entries stay drafts. Drafts are never used by the AI."
       />
       {error ? <Notice>{errorMessage(error)}</Notice> : null}
-      <div className="row">
+      <div className="row drawer-foot">
         <Button type="submit" busy={busy}>
           {submitLabel}
         </Button>
@@ -198,47 +211,24 @@ export function StateBadge({ entry }: { entry: Pick<Entry, "verified" | "usable"
   );
 }
 
-interface EntryItemProps {
-  entry: Entry;
-  entries: Entry[];
-  childEntries?: Entry[];
-  childKinds?: Kind[];
-  showKind?: boolean;
-  kindChoices?: Kind[];
-  select?: { checked: boolean; onChange: (checked: boolean) => void };
-  /** Indent level, used by the import review's flat list. */
-  depth?: number;
+/** Only a line under a role can be a responsibility. */
+function hasRole(entry: Entry, entries: Entry[]): boolean {
+  return entries.find((e) => e.id === entry.parent_id)?.kind === "role";
 }
 
-export function EntryItem({
-  entry,
-  entries,
-  childEntries = [],
-  childKinds = [],
-  showKind,
-  kindChoices,
-  select,
-  depth = 0,
-}: EntryItemProps) {
+/** Everything you can do to one saved fact. `panel` holds the forms and questions the menu opens. */
+function useEntryActions(entry: Entry, entries: Entry[], kindChoices?: Kind[]) {
   const m = useVaultMutations();
-  const [mode, setMode] = useState<"view" | "edit" | "confirm-delete">("view");
-  const [adding, setAdding] = useState<Kind | null>(null);
+  const [open, setOpen] = useState<"edit" | "delete" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const kind = KIND_LABEL[entry.kind].toLowerCase();
+  const under = entries.filter((e) => e.parent_id === entry.id).length;
+  const canSwitch = !under && kindChoices?.includes(entry.kind) && (kindChoices.length > 2 || hasRole(entry, entries));
 
-  const title = entryTitle(entry);
-  const subtitle = entrySubtitle(entry);
-  const dates = entryDates(entry);
-  const body =
-    (entry.kind === "role" && (entry.data.summary as string)) ||
-    (entry.kind === "project" && (entry.data.description as string)) ||
-    "";
-  const metric = entry.kind === "achievement" ? (entry.data.metric as Record<string, string> | null) : null;
-  const descendants = entries.filter((e) => e.parent_id === entry.id).length;
-
-  async function toggleVerified() {
+  async function setVerified(verified: boolean) {
     setError(null);
     try {
-      await m.verify.mutateAsync({ ids: [entry.id], verified: !entry.verified });
+      await m.verify.mutateAsync({ ids: [entry.id], verified });
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -250,134 +240,250 @@ export function EntryItem({
       await m.remove.mutateAsync(entry.id);
     } catch (err) {
       setError(errorMessage(err));
-      setMode("view");
+      setOpen(null);
     }
   }
 
-  if (mode === "edit") {
-    return (
-      <li className={`entry entry-editing${depth ? " indent" : ""}`}>
+  const items: MenuItem[] = [
+    { label: "Edit", onSelect: () => setOpen("edit") },
+    entry.verified
+      ? { label: "Mark as draft", onSelect: () => void setVerified(false) }
+      : { label: "Verify", onSelect: () => void setVerified(true) },
+    { label: "Delete", danger: true, onSelect: () => setOpen("delete") },
+  ];
+
+  const panel = (
+    <>
+      {open === "delete" ? (
+        <ConfirmRow
+          action="Delete"
+          busy={m.remove.isPending}
+          onConfirm={() => void remove()}
+          onCancel={() => setOpen(null)}
+        >
+          Delete this {kind}
+          {under ? ` and the ${under === 1 ? "line" : `${under} lines`} under it` : ""}?
+        </ConfirmRow>
+      ) : null}
+      {error ? <Notice>{error}</Notice> : null}
+      <SlideDrawer open={open === "edit"} title={`Edit ${kind}`} onClose={() => setOpen(null)}>
         <EntryForm
           kind={entry.kind}
-          kindChoices={kindChoices && descendants === 0 ? kindChoices : undefined}
+          kindChoices={canSwitch ? kindChoices : undefined}
           initial={entry}
           entries={entries}
           submitLabel="Save"
-          onCancel={() => setMode("view")}
+          onCancel={() => setOpen(null)}
           onSubmit={async (input) => {
-            const body: Partial<EntryInput> = {
-              data: input.data,
-              parent_id: input.parent_id,
-              evidence_note: input.evidence_note,
-              verified: input.verified,
-            };
-            if (input.kind !== entry.kind) body.kind = input.kind;
-            await m.update.mutateAsync({ id: entry.id, body });
-            setMode("view");
+            const { kind: nextKind, ...body } = input;
+            await m.update.mutateAsync({
+              id: entry.id,
+              body: nextKind === entry.kind ? body : { ...body, kind: nextKind },
+            });
+            setOpen(null);
           }}
         />
-      </li>
-    );
-  }
+      </SlideDrawer>
+    </>
+  );
 
+  return { items, panel, edit: () => setOpen("edit"), verify: () => setVerified(true), verifying: m.verify.isPending };
+}
+
+/** What a fact says: its text, and the number behind it in bold. */
+function FactText({ entry }: { entry: Entry }) {
+  const metric = metricText(entry);
+  const title = entryTitle(entry);
   return (
-    <li className={`entry${entry.verified ? "" : " entry-draft"}${depth ? " indent" : ""}`} data-kind={entry.kind}>
-      <div className="entry-main">
-        {select ? (
+    <>
+      {metric && !/[.!?]$/.test(title) ? `${title}.` : title}
+      {metric ? <strong className="teal"> {metric}</strong> : null}
+    </>
+  );
+}
+
+function Tags({ entry }: { entry: Entry }) {
+  return (
+    <>
+      {!entry.usable ? <StateBadge entry={entry} /> : null}
+      {entry.source === "api" ? (
+        <span className="badge" title="Added by an AI agent with one of your API keys">
+          From API
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+function Evidence({ entry }: { entry: Entry }) {
+  return entry.evidence_note ? <p className="muted small">Evidence: {entry.evidence_note}</p> : null;
+}
+
+/** One line under a role, project or school. */
+export function FactLine({ entry, entries }: { entry: Entry; entries: Entry[] }) {
+  const { items, panel } = useEntryActions(entry, entries, ["achievement", "responsibility"]);
+  return (
+    <li className="fact" data-kind={entry.kind}>
+      <div className="fact-line">
+        <span className={`fact-mark${entry.usable ? "" : " is-draft"}`}>{entry.usable ? <CheckIcon /> : null}</span>
+        <div className="grow">
+          <FactText entry={entry} />
+          <Evidence entry={entry} />
+        </div>
+        <Tags entry={entry} />
+        <Menu label={`Edit or delete: ${entryTitle(entry)}`} items={items} />
+      </div>
+      {panel}
+    </li>
+  );
+}
+
+/** A role, project, certification, school or link, with the lines under it. */
+export function EntryBlock({
+  entry,
+  entries,
+  lines = [],
+  onAddLine,
+}: {
+  entry: Entry;
+  entries: Entry[];
+  lines?: Entry[];
+  onAddLine?: ReactNode;
+}) {
+  const { items, panel } = useEntryActions(entry, entries);
+  const url = typeof entry.data.url === "string" ? webHref(entry.data.url) : undefined;
+  const about = entry.kind === "link" ? "" : [entrySubtitle(entry), entryDates(entry)].filter(Boolean).join(", ");
+  const body = (entry.kind === "role" ? entry.data.summary : entry.kind === "project" ? entry.data.description : "") as
+    | string
+    | undefined;
+  return (
+    <article className="entry" data-kind={entry.kind}>
+      <div className="row-between row-top">
+        <div className="grow">
+          <div className="row">
+            <h3>{entryTitle(entry)}</h3>
+            <Tags entry={entry} />
+          </div>
+          {about ? <p className="muted">{about}</p> : null}
+          {body ? <p className="prose plain-text">{body}</p> : null}
+          {url ? (
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              {url.replace(/^https:\/\/(www\.)?/, "").replace(/\/$/, "")}
+            </a>
+          ) : null}
+          <Evidence entry={entry} />
+        </div>
+        <div className="row nowrap">
+          {onAddLine}
+          <Menu label={`Edit or delete: ${entryTitle(entry)}`} items={items} />
+        </div>
+      </div>
+      {panel}
+      {lines.length ? (
+        <ul>
+          {lines.map((l) => (
+            <FactLine key={l.id} entry={l} entries={entries} />
+          ))}
+        </ul>
+      ) : null}
+    </article>
+  );
+}
+
+/** A skill. The chip itself opens what you can do with it. */
+export function SkillChip({ entry, entries }: { entry: Entry; entries: Entry[] }) {
+  const { items, panel } = useEntryActions(entry, entries);
+  const name = entryTitle(entry);
+  return (
+    <li>
+      <Menu label={`Edit or delete: ${name}`} className={`chip${entry.usable ? "" : " is-draft"}`} align="left" items={items}>
+        {entry.usable ? name : `${name}, needs a check`}
+      </Menu>
+      {panel}
+    </li>
+  );
+}
+
+/** A draft read from a file, with a box to pick it for keeping or discarding. */
+export function ReviewLine({
+  entry,
+  entries,
+  depth,
+  kindChoices,
+  checked,
+  onCheck,
+}: {
+  entry: Entry;
+  entries: Entry[];
+  depth: number;
+  kindChoices: Kind[];
+  checked: boolean;
+  onCheck: (checked: boolean) => void;
+}) {
+  const { items, panel, edit } = useEntryActions(entry, entries, kindChoices);
+  const title = entryTitle(entry);
+  const about = [KIND_LABEL[entry.kind], entrySubtitle(entry), entryDates(entry)].filter(Boolean).join(", ");
+  return (
+    <li className={`fact${depth ? " is-under" : ""}`} data-kind={entry.kind}>
+      <div className="fact-line">
+        {entry.verified ? (
+          <span className="fact-mark">
+            <CheckIcon />
+          </span>
+        ) : (
           <input
             type="checkbox"
-            className="entry-check"
             aria-label={`Select ${title}`}
-            checked={select.checked}
-            onChange={(e) => select.onChange(e.target.checked)}
+            checked={checked}
+            onChange={(e) => onCheck(e.target.checked)}
           />
-        ) : null}
-        <div className="entry-text">
-          <div className="entry-title-row">
-            {showKind ? <span className="kind-tag">{KIND_LABEL[entry.kind]}</span> : null}
-            <span className="entry-title">{title}</span>
-            {!entry.usable ? <StateBadge entry={entry} /> : null}
-            {entry.source === "api" ? (
-              <span className="badge" title="Added by an AI agent with one of your API keys">
-                From API
-              </span>
-            ) : null}
-          </div>
-          {subtitle || dates ? (
-            <p className="muted small">{[subtitle, dates].filter(Boolean).join(" · ")}</p>
-          ) : null}
-          {metric?.value ? (
-            <p className="small">
-              Metric: {metric.value}
-              {metric.unit ? ` ${metric.unit}` : ""}
-              {metric.context ? ` (${metric.context})` : ""}
-            </p>
-          ) : null}
-          {body ? <p className="small entry-body">{body}</p> : null}
-          {entry.evidence_note ? <p className="muted small">Evidence: {entry.evidence_note}</p> : null}
+        )}
+        <div className="grow">
+          <FactText entry={entry} />
+          <p className="muted small">{about}</p>
         </div>
-        <div className="entry-actions entry-actions-hover">
-          <Button variant="ghost" onClick={() => void toggleVerified()} busy={m.verify.isPending}>
-            {entry.verified ? "Mark as draft" : "Verify"}
+        {entry.verified ? <Tags entry={entry} /> : null}
+        <Button variant="ghost" size="sm" aria-label={`Edit ${title}`} onClick={edit}>
+          Edit
+        </Button>
+        <Menu label={`More for ${title}`} items={items.slice(1)} />
+      </div>
+      {panel}
+    </li>
+  );
+}
+
+/** Asks about one draft in a plain sentence, so it can be answered on the spot. */
+export function DraftQuestion({
+  draft,
+  entries,
+  more,
+}: {
+  draft: Entry;
+  entries: Entry[];
+  /** Shown after the question when more drafts wait. */
+  more?: ReactNode;
+}) {
+  const { items, panel, edit, verify, verifying } = useEntryActions(draft, entries, ["achievement", "responsibility"]);
+  return (
+    <div className="draft-question" role="region" aria-label="Draft to check">
+      <div className="ask row-between">
+        <div className="grow">
+          <strong>Is this true?</strong> {draftClaim(draft, entries.find((e) => e.id === draft.parent_id))} {more}
+        </div>
+        <div className="row">
+          <Button size="sm" busy={verifying} onClick={() => void verify()}>
+            Yes, verify
           </Button>
-          <Button variant="ghost" onClick={() => setMode("edit")}>
+          <Button variant="secondary" size="sm" onClick={edit}>
             Edit
           </Button>
-          <Button variant="ghost" onClick={() => setMode("confirm-delete")}>
+          <Button variant="ghost" size="sm" onClick={items[2]!.onSelect}>
             Delete
           </Button>
         </div>
       </div>
-      {mode === "confirm-delete" ? (
-        <div className="confirm-row" role="group" aria-label="Confirm delete">
-          <span className="small">
-            Delete this {KIND_LABEL[entry.kind].toLowerCase()}
-            {descendants ? ` and the ${descendants} item${descendants === 1 ? "" : "s"} under it` : ""}?
-          </span>
-          <Button variant="danger" onClick={() => void remove()} busy={m.remove.isPending}>
-            Delete
-          </Button>
-          <Button variant="ghost" onClick={() => setMode("view")}>
-            Keep
-          </Button>
-        </div>
-      ) : null}
-      {error ? <Notice>{error}</Notice> : null}
-
-      {childEntries.length || childKinds.length ? (
-        <div className="entry-children">
-          {childEntries.length ? (
-            <ul className="entry-list">
-              {childEntries.map((c) => (
-                <EntryItem key={c.id} entry={c} entries={entries} showKind />
-              ))}
-            </ul>
-          ) : null}
-          {adding ? (
-            <div className="entry entry-editing">
-              <EntryForm
-                kind={adding}
-                parentId={entry.id}
-                entries={entries}
-                submitLabel={`Add ${KIND_LABEL[adding].toLowerCase()}`}
-                onCancel={() => setAdding(null)}
-                onSubmit={async (input) => {
-                  await m.create.mutateAsync(input);
-                  setAdding(null);
-                }}
-              />
-            </div>
-          ) : (
-            <div className="row add-row">
-              {childKinds.map((k) => (
-                <Button key={k} variant="secondary" onClick={() => setAdding(k)}>
-                  Add {KIND_LABEL[k].toLowerCase()}
-                </Button>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : null}
-    </li>
+      {panel}
+    </div>
   );
 }

@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { PageHead } from "../../components/PageHead";
 import { FullPageLoader, Notice } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   days as fmtDays,
+  insightSentence,
   niceTicks,
   percent,
   RANGES,
   shortDate,
+  sourceSentence,
   useInsights,
   type Insights,
 } from "../../lib/insights";
@@ -20,41 +23,42 @@ export function InsightsPage() {
   const data = q.data;
 
   return (
-    <div className="page page-wide">
-      <header className="page-head-row">
-        <div className="page-head">
-          <h1>Insights</h1>
-          <p className="muted">How your applications are doing, from what you&apos;ve tracked.</p>
-        </div>
-        <div className="filter-row" style={{ marginBottom: 0 }}>
-          <label htmlFor="range" className="sr-only">
-            Time range
-          </label>
-          <select id="range" value={range} onChange={(e) => setRange(e.target.value)}>
+    <div className="page">
+      <PageHead
+        inBar
+        title="Insights"
+        sub={data?.totals.applied ? insightSentence(data) : "How your applications are doing, from what you've tracked."}
+        actions={
+          <select
+            className="insights-range"
+            aria-label="Time range"
+            value={range}
+            onChange={(e) => setRange(e.target.value)}
+          >
             {RANGES.map((r) => (
               <option key={r.value} value={r.value}>
                 {r.label}
               </option>
             ))}
           </select>
-        </div>
-      </header>
+        }
+      />
       {q.isPending ? <FullPageLoader /> : null}
       {q.isError ? <Notice>{errorMessage(q.error)}</Notice> : null}
       {data ? (
-        <div className={`stack${q.isFetching && q.isPlaceholderData ? " refetching" : ""}`}>
+        <div className={q.isFetching && q.isPlaceholderData ? "refetching" : undefined}>
           {data.totals.applied === 0 ? (
             <div className="empty">
               <p>
-                No applications {range ? "in this time range" : "yet"}. Insights fill in as you move applications
-                from Saved to Applied and beyond.
+                No applications {range ? "in this time range" : "yet"}. Insights fill in as you move applications from
+                Saved to Applied and beyond.
               </p>
               <Link className="btn btn-secondary" to="/tracker">
                 Open the tracker
               </Link>
             </div>
           ) : (
-            <Dashboard data={data} />
+            <Report data={data} />
           )}
         </div>
       ) : null}
@@ -62,23 +66,70 @@ export function InsightsPage() {
   );
 }
 
-function Dashboard({ data }: { data: Insights }) {
+function Report({ data }: { data: Insights }) {
   const t = data.totals;
+  const [, screens, interviews] = data.funnel;
+  const bucket = (text: string) => text.replace(/\s*[\u2013\u2014]\s*/, " to ");
   return (
     <>
-      <section className="kpi-row" aria-label="Summary">
-        <Stat label="Applied" value={String(t.applied)} note={`${t.tracked} tracked in all`} />
-        <Stat label="Response rate" value={percent(data.response_rate)} note={`${t.responded} heard back`} />
-        <Stat label="Interviews" value={String(t.interviews)} note={`${percent(data.positive_rate)} got a screen or better`} />
-        <Stat label="Offers" value={String(t.offers)} />
-        <Stat
-          label="Median time to response"
-          value={fmtDays(data.median_days_to_response)}
-          note={data.measured_responses ? `from ${data.measured_responses} replies` : "no replies with dates yet"}
-        />
+      <section className="stats insights-stats" aria-label="Summary">
+        <Stat value={String(t.applied)} label="applied" />
+        <Stat value={percent(data.response_rate)} label="heard back" />
+        {data.median_days_to_response === null ? (
+          <Stat value="None yet" label="replies with a date" />
+        ) : (
+          <Stat value={fmtDays(data.median_days_to_response)} label="typical wait for a reply" />
+        )}
+        <Stat value={String(t.offers)} label={t.offers === 1 ? "offer" : "offers"} />
       </section>
+
+      <div className="insights-grid">
+        <Chart
+          title="Where applications stop"
+          description={
+            screens && interviews
+              ? `${screens.count} of ${t.applied} got a first screen, and ${interviews.count} reached an interview.`
+              : ""
+          }
+          table={
+            <DataTable
+              head={["Stage", "Applications", "From the stage before", "From applied"]}
+              rows={data.funnel.map((s) => [
+                STAGE_LABEL[s.stage],
+                String(s.count),
+                percent(s.rate_from_previous),
+                percent(s.rate_from_applied),
+              ])}
+            />
+          }
+        >
+          <Bars
+            max={data.funnel[0]?.count ?? 0}
+            items={data.funnel.map((s) => ({
+              key: s.stage,
+              label: STAGE_LABEL[s.stage],
+              value: s.count,
+              note: s.rate_from_previous === null ? undefined : `${percent(s.rate_from_previous)} of the stage before`,
+            }))}
+          />
+        </Chart>
+
+        <Chart title="Which sources answer" description={sourceSentence(data.sources)}>
+          <DataTable
+            head={["Source", "Applied", "Replied", "Got a screen", "Typical wait"]}
+            rows={data.sources.map((s) => [
+              s.source,
+              String(s.applied),
+              s.responded ? `${s.responded} (${percent(s.response_rate)})` : "0",
+              String(s.positive),
+              s.median_days_to_response === null ? "" : fmtDays(s.median_days_to_response),
+            ])}
+          />
+        </Chart>
+      </div>
+
       {t.quiet ? (
-        <section className="next-box row-between" style={{ gap: 16 }}>
+        <section className="next row-between insights-quiet">
           <div>
             <h2>
               {t.quiet} application{t.quiet === 1 ? " has" : "s have"} waited over {data.quiet_days} days
@@ -90,37 +141,11 @@ function Dashboard({ data }: { data: Insights }) {
           </Link>
         </section>
       ) : null}
-      <div className="insights-grid">
-        <ChartCard
-          title="Stage funnel"
-          description="How many applications reached each stage, and the share that moved on from the stage before."
-          table={
-            <DataTable
-              head={["Stage", "Applications", "From previous stage", "From applied"]}
-              rows={data.funnel.map((s) => [
-                STAGE_LABEL[s.stage],
-                String(s.count),
-                percent(s.rate_from_previous),
-                percent(s.rate_from_applied),
-              ])}
-            />
-          }
-        >
-          <HBars
-            max={data.funnel[0]?.count ?? 0}
-            items={data.funnel.map((s) => ({
-              key: s.stage,
-              label: STAGE_LABEL[s.stage],
-              value: s.count,
-              valueText: String(s.count),
-              note: s.rate_from_previous === null ? undefined : `${percent(s.rate_from_previous)} of previous`,
-            }))}
-          />
-        </ChartCard>
 
-        <ChartCard
+      <div className="insights-grid insights-more">
+        <Chart
           title="Applications per week"
-          description="Last 12 weeks, by the date you applied."
+          description="The last 12 weeks, by the date you applied."
           table={
             <DataTable
               head={["Week of", "Applied"]}
@@ -129,86 +154,68 @@ function Dashboard({ data }: { data: Insights }) {
           }
         >
           <Columns weeks={data.weekly} />
-        </ChartCard>
+        </Chart>
 
-        <ChartCard
-          title="Response rate by source"
-          description="Where you found the job, and how often the employer answered (including rejections)."
-          wide
-        >
-          <SourceTable data={data} />
-        </ChartCard>
-
-        <ChartCard
-          title="Time to first response"
-          description="Days from applying to the first answer."
+        <Chart
+          title="How long replies take"
+          description="From applying to the first answer."
           table={
             <DataTable
               head={["Time", "Replies"]}
-              rows={data.response_times.map((b) => [b.bucket, String(b.count)])}
+              rows={data.response_times.map((b) => [bucket(b.bucket), String(b.count)])}
             />
           }
         >
           {data.measured_responses ? (
-            <HBars
+            <Bars
               max={Math.max(...data.response_times.map((b) => b.count))}
-              items={data.response_times.map((b) => ({
-                key: b.bucket,
-                label: b.bucket,
-                value: b.count,
-                valueText: String(b.count),
-              }))}
+              items={data.response_times.map((b) => ({ key: b.bucket, label: bucket(b.bucket), value: b.count }))}
             />
           ) : (
-            <p className="muted small">No replies with dates yet.</p>
+            <p className="muted">No replies with dates yet.</p>
           )}
-        </ChartCard>
+        </Chart>
       </div>
-      <p className="muted small">
-        A response is any answer from the employer: a screen, an interview, an offer, or a rejection. Withdrawing
-        yourself doesn&apos;t count. Applications added straight into a later stage have no measurable response time.
+      <p className="muted small insights-note">
+        A reply is any answer from the employer: a screen, an interview, an offer, or a rejection. Withdrawing yourself
+        doesn&apos;t count. Applications added straight into a later stage have no wait to measure.
       </p>
     </>
   );
 }
 
-function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
+function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="stat">
-      <p className="stat-label">{label}</p>
-      <p className="stat-value">{value}</p>
-      {note ? <p className="stat-note muted small">{note}</p> : null}
+    <div>
+      <div className="big num">{value}</div>
+      <div className="muted">{label}</div>
     </div>
   );
 }
 
-function ChartCard({
+function Chart({
   title,
   description,
   children,
   table,
-  wide,
 }: {
   title: string;
   description: string;
   children: ReactNode;
   table?: ReactNode;
-  wide?: boolean;
 }) {
   const [asTable, setAsTable] = useState(false);
   return (
-    <section className={`card chart-card${wide ? " chart-wide" : ""}`} aria-label={title}>
-      <header className="card-head">
-        <div>
-          <h2>{title}</h2>
-          <p className="muted">{description}</p>
-        </div>
+    <section aria-label={title}>
+      <header>
+        <h2>{title}</h2>
         {table ? (
-          <button className="link-btn small" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>
+          <button type="button" className="link-btn small" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>
             {asTable ? "Show chart" : "Show table"}
           </button>
         ) : null}
       </header>
+      <p className="muted">{description}</p>
       {asTable && table ? table : children}
     </section>
   );
@@ -216,12 +223,12 @@ function ChartCard({
 
 function DataTable({ head, rows }: { head: string[]; rows: string[][] }) {
   return (
-    <div className="table-scroll">
+    <div className="table-wrap">
       <table className="data-table">
         <thead>
           <tr>
-            {head.map((h) => (
-              <th key={h} scope="col">
+            {head.map((h, i) => (
+              <th key={h} scope="col" className={i ? "num-col" : undefined}>
                 {h}
               </th>
             ))}
@@ -236,7 +243,7 @@ function DataTable({ head, rows }: { head: string[]; rows: string[][] }) {
                     {cell}
                   </th>
                 ) : (
-                  <td key={i} data-label={head[i]}>
+                  <td key={i} className="num-col">
                     {cell}
                   </td>
                 ),
@@ -249,29 +256,21 @@ function DataTable({ head, rows }: { head: string[]; rows: string[][] }) {
   );
 }
 
-interface BarItem {
-  key: string;
-  label: string;
-  value: number;
-  valueText: string;
-  note?: string;
-}
-
-/** Horizontal bars on one baseline, one hue; the value sits at the bar's tip. */
-function HBars({ items, max }: { items: BarItem[]; max: number }) {
+/** Horizontal bars on one baseline, in one color. The value sits at the bar's tip. */
+function Bars({ items, max }: { items: { key: string; label: string; value: number; note?: string }[]; max: number }) {
   return (
-    <ul className="hbars">
+    <ul className="bars">
       {items.map((it) => {
-        const width = max > 0 ? (it.value / max) * 100 : 0;
-        const name = `${it.label}: ${it.valueText}${it.note ? `, ${it.note}` : ""}`;
+        const name = `${it.label}: ${it.value}${it.note ? `, ${it.note}` : ""}`;
         return (
-          <li key={it.key} className="hbar-row" tabIndex={0} aria-label={name} title={name}>
-            <span className="hbar-label">{it.label}</span>
-            <span className="hbar-track">
-              {it.value > 0 ? <span className="hbar-fill" style={{ width: `${Math.max(width, 1.5)}%` }} /> : null}
-              <span className="hbar-value">{it.valueText}</span>
+          <li key={it.key} className="bar-row" tabIndex={0} aria-label={name} title={name}>
+            <span>{it.label}</span>
+            <span className="bar-track">
+              {it.value > 0 ? (
+                <span className="bar-fill" style={{ width: `${Math.max((it.value / max) * 90, 1.5)}%` }} />
+              ) : null}
+              <strong className="num">{it.value}</strong>
             </span>
-            <span className="hbar-note muted small">{it.note ?? ""}</span>
           </li>
         );
       })}
@@ -369,42 +368,4 @@ function columnPath(x: number, top: number, w: number, h: number): string {
   const r = Math.min(4, w / 2, h);
   const base = top + h;
   return `M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + w - r} Q${x + w},${top} ${x + w},${top + r} V${base} Z`;
-}
-
-function SourceTable({ data }: { data: Insights }) {
-  return (
-    <div className="table-scroll">
-      <table className="data-table">
-        <thead>
-          <tr>
-            <th scope="col">Source</th>
-            <th scope="col">Applied</th>
-            <th scope="col">Heard back</th>
-            <th scope="col" className="col-meter">
-              Response rate
-            </th>
-            <th scope="col">Screen or better</th>
-            <th scope="col">Median days to answer</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.sources.map((s) => (
-            <tr key={s.source}>
-              <th scope="row">{s.source}</th>
-              <td data-label="Applied">{s.applied}</td>
-              <td data-label="Heard back">{s.responded}</td>
-              <td className="col-meter" data-label="Response rate">
-                <span className="meter" aria-hidden="true">
-                  <span className="meter-fill" style={{ width: `${(s.response_rate ?? 0) * 100}%` }} />
-                </span>
-                <span>{percent(s.response_rate)}</span>
-              </td>
-              <td data-label="Screen or better">{s.positive}</td>
-              <td data-label="Median days">{s.median_days_to_response ?? "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
 }

@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Button, Field, FullPageLoader, Notice, TextAreaField } from "../../components/ui";
+import { Menu } from "../../components/Menu";
+import {
+  Button,
+  ConfirmRow,
+  Field,
+  FullPageLoader,
+  Notice,
+  SearchField,
+  SlideDrawer,
+  TextAreaField,
+} from "../../components/ui";
 import { errorMessage, fieldErrors } from "../../lib/api";
-import { STAGE_LABEL, useContacts, useTrackerMutations, type Contact, type ContactInput } from "../../lib/tracker";
-import { ROLE_LABEL } from "./ApplicationPage";
 import { webHref } from "../../lib/links";
+import {
+  ROLE_LABEL,
+  STAGE_LABEL,
+  useContacts,
+  useTrackerMutations,
+  type Contact,
+  type ContactInput,
+} from "../../lib/tracker";
 
-const EMPTY: ContactInput = { name: "", company: "", title: "", email: "", phone: "", linkedin_url: "", notes: "" };
+export const EMPTY_CONTACT: ContactInput = {
+  name: "",
+  company: "",
+  title: "",
+  email: "",
+  phone: "",
+  linkedin_url: "",
+  notes: "",
+};
 
-function ContactForm({
+export function ContactForm({
   initial,
   submitLabel,
   onSubmit,
@@ -39,27 +63,32 @@ function ContactForm({
   }
 
   return (
-    <form className="entry-form" onSubmit={submit}>
+    <form onSubmit={submit}>
+      <Field label="Name" required maxLength={200} value={v.name} onChange={(e) => set("name")(e.target.value)} />
       <div className="form-grid">
-        <Field label="Name" required maxLength={200} value={v.name} onChange={(e) => set("name")(e.target.value)} />
         <Field label="Company (optional)" maxLength={200} value={v.company} onChange={(e) => set("company")(e.target.value)} />
         <Field label="Title (optional)" maxLength={200} value={v.title} onChange={(e) => set("title")(e.target.value)} />
-        <Field label="Email (optional)" type="email" value={v.email} hint={errs.email} onChange={(e) => set("email")(e.target.value)} />
-        <Field label="Phone (optional)" type="tel" maxLength={50} value={v.phone} onChange={(e) => set("phone")(e.target.value)} />
         <Field
-          label="LinkedIn or profile link (optional)"
-          type="url"
-          value={v.linkedin_url}
-          hint={errs.linkedin_url ?? "https:// only"}
-          onChange={(e) => set("linkedin_url")(e.target.value)}
+          label="Email (optional)"
+          type="email"
+          value={v.email}
+          hint={errs.email}
+          onChange={(e) => set("email")(e.target.value)}
         />
-        <div className="span-2">
-          <TextAreaField label="Notes (optional)" rows={2} value={v.notes} onChange={(e) => set("notes")(e.target.value)} />
-        </div>
+        <Field label="Phone (optional)" type="tel" maxLength={50} value={v.phone} onChange={(e) => set("phone")(e.target.value)} />
       </div>
+      <Field
+        label="LinkedIn or profile link (optional)"
+        type="url"
+        placeholder="https://"
+        value={v.linkedin_url}
+        hint={errs.linkedin_url}
+        onChange={(e) => set("linkedin_url")(e.target.value)}
+      />
+      <TextAreaField label="Notes (optional)" rows={3} value={v.notes} onChange={(e) => set("notes")(e.target.value)} />
       <p className="muted small">Email and phone are encrypted in the database.</p>
       {error ? <Notice>{errorMessage(error)}</Notice> : null}
-      <div className="row">
+      <div className="row drawer-foot">
         <Button type="submit" busy={busy}>
           {submitLabel}
         </Button>
@@ -71,138 +100,142 @@ function ContactForm({
   );
 }
 
-function ContactRow({ contact }: { contact: Contact }) {
+function ContactRow({ contact: c, onEdit }: { contact: Contact; onEdit: () => void }) {
   const m = useTrackerMutations();
-  const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
-  if (mode === "edit") {
-    const input: ContactInput = {
-      name: contact.name,
-      company: contact.company,
-      title: contact.title,
-      email: contact.email,
-      phone: contact.phone,
-      linkedin_url: contact.linkedin_url,
-      notes: contact.notes,
-    };
-    return (
-      <li className="entry entry-editing">
-        <ContactForm
-          initial={input}
-          submitLabel="Save"
-          onCancel={() => setMode("view")}
-          onSubmit={async (body) => {
-            await m.updateContact.mutateAsync({ id: contact.id, body });
-            setMode("view");
-          }}
-        />
-      </li>
-    );
-  }
+  const [deleting, setDeleting] = useState(false);
   return (
-    <li className="entry">
-      <div className="entry-main">
-        <div className="entry-text">
-          <span className="entry-title">{contact.name}</span>
-          <p className="muted small">{[contact.title, contact.company].filter(Boolean).join(" · ")}</p>
-          <p className="small">
-            {[
-              contact.email ? (
-                <a key="e" href={`mailto:${contact.email}`}>
-                  {contact.email}
-                </a>
-              ) : null,
-              contact.phone ? <span key="p">{contact.phone}</span> : null,
-              contact.linkedin_url ? (
-                <a key="l" href={webHref(contact.linkedin_url)} target="_blank" rel="noopener noreferrer">
-                  Profile
-                </a>
-              ) : null,
-            ]
-              .filter(Boolean)
-              .flatMap((node, i) => (i ? [" · ", node] : [node]))}
-          </p>
-          {contact.links.length ? (
-            <p className="small">
-              {contact.links.map((l, i) => (
-                <span key={l.application_id}>
-                  {i ? "; " : ""}
-                  <Link to={`/tracker/applications/${l.application_id}`}>{l.title}</Link>
-                  <span className="muted">
-                    {" "}
-                    ({ROLE_LABEL[l.role]}, {STAGE_LABEL[l.stage]})
-                  </span>
-                </span>
-              ))}
-            </p>
+    <>
+      <tr>
+        <td>
+          <div className="person">
+            <span className="avatar-soft" aria-hidden="true">
+              {c.name.charAt(0).toUpperCase()}
+            </span>
+            <div>
+              <div className="row-title">{c.name}</div>
+              <div className="muted small">{[c.title, c.company].filter(Boolean).join(", ")}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          {c.links.map((l) => (
+            <div key={l.application_id}>
+              <Link to={`/tracker/applications/${l.application_id}`}>{l.title}</Link>
+              <div className="muted small">
+                {ROLE_LABEL[l.role]}, {STAGE_LABEL[l.stage].toLowerCase()}
+              </div>
+            </div>
+          ))}
+        </td>
+        <td>
+          {c.email ? (
+            <div>
+              <a href={`mailto:${c.email}`}>{c.email}</a>
+            </div>
           ) : null}
-          {contact.notes ? <p className="small plain-text">{contact.notes}</p> : null}
-        </div>
-        <div className="entry-actions">
-          <Button variant="ghost" onClick={() => setMode("edit")}>
-            Edit
-          </Button>
-          <Button variant="ghost" onClick={() => setMode("delete")}>
-            Delete
-          </Button>
-        </div>
-      </div>
-      {mode === "delete" ? (
-        <div className="confirm-row">
-          <span className="small">Delete {contact.name}? They'll be removed from every application and referral.</span>
-          <Button variant="danger" busy={m.deleteContact.isPending} onClick={() => m.deleteContact.mutate(contact.id)}>
-            Delete
-          </Button>
-          <Button variant="ghost" onClick={() => setMode("view")}>
-            Keep
-          </Button>
-        </div>
+          {c.phone ? <div className="muted small">{c.phone}</div> : null}
+          {c.linkedin_url ? (
+            <a className="small" href={webHref(c.linkedin_url)} target="_blank" rel="noopener noreferrer">
+              Profile
+            </a>
+          ) : null}
+        </td>
+        <td className="contact-notes">{c.notes ? <p className="plain-text">{c.notes}</p> : null}</td>
+        <td className="cell-action">
+          <Menu
+            label={`Edit or delete ${c.name}`}
+            items={[
+              { label: "Edit", onSelect: onEdit },
+              { label: "Delete", danger: true, onSelect: () => setDeleting(true) },
+            ]}
+          />
+        </td>
+      </tr>
+      {deleting ? (
+        <tr>
+          <td colSpan={5}>
+            {m.deleteContact.error ? <Notice>{errorMessage(m.deleteContact.error)}</Notice> : null}
+            <ConfirmRow
+              action="Delete contact"
+              busy={m.deleteContact.isPending}
+              onConfirm={() => m.deleteContact.mutate(c.id)}
+              onCancel={() => setDeleting(false)}
+            >
+              Delete {c.name}? They&apos;ll be removed from every application and referral.
+            </ConfirmRow>
+          </td>
+        </tr>
       ) : null}
-    </li>
+    </>
   );
 }
 
 export function ContactsTab() {
   const contacts = useContacts();
   const m = useTrackerMutations();
-  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<Contact | null>(null);
   const [q, setQ] = useState("");
   if (contacts.isPending) return <FullPageLoader />;
   if (contacts.isError) return <Notice>{errorMessage(contacts.error)}</Notice>;
+  if (!contacts.data.length) {
+    return (
+      <div className="empty">
+        <p>No contacts yet. Add recruiters, hiring managers, and the people who refer you.</p>
+      </div>
+    );
+  }
   const needle = q.trim().toLowerCase();
-  const shown = contacts.data.filter((c) => !needle || `${c.name} ${c.company} ${c.title}`.toLowerCase().includes(needle));
+  const roles = (c: Contact) => c.links.map((l) => `${l.title} ${ROLE_LABEL[l.role]}`).join(" ");
+  const shown = contacts.data.filter((c) => `${c.name} ${c.company} ${c.title} ${roles(c)}`.toLowerCase().includes(needle));
 
   return (
-    <section className="stack" aria-label="Contacts">
-      <div className="row-between tab-toolbar">
-        <div className="filters">
-          <Field label="Search contacts" value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-        {!adding ? <Button onClick={() => setAdding(true)}>Add contact</Button> : null}
+    <>
+      <div className="list-tools">
+        <SearchField label="Search contacts" placeholder="Name, company or role" value={q} onChange={setQ} />
       </div>
-      {adding ? (
-        <div className="card">
-          <h2>New contact</h2>
+      {shown.length ? (
+        <table className="data-table stacks contacts-table">
+          <thead>
+            <tr>
+              <th scope="col">Person</th>
+              <th scope="col">Working on</th>
+              <th scope="col">Reach them</th>
+              <th scope="col">Your notes</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((c) => (
+              <ContactRow key={c.id} contact={c} onEdit={() => setEditing(c)} />
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="muted">Nobody matches &ldquo;{q.trim()}&rdquo;.</p>
+      )}
+      <SlideDrawer open={Boolean(editing)} title={editing ? `Edit ${editing.name}` : ""} onClose={() => setEditing(null)}>
+        {editing ? (
           <ContactForm
-            initial={EMPTY}
-            submitLabel="Add contact"
-            onCancel={() => setAdding(false)}
+            initial={{
+              name: editing.name,
+              company: editing.company,
+              title: editing.title,
+              email: editing.email,
+              phone: editing.phone,
+              linkedin_url: editing.linkedin_url,
+              notes: editing.notes,
+            }}
+            submitLabel="Save contact"
+            onCancel={() => setEditing(null)}
             onSubmit={async (body) => {
-              await m.createContact.mutateAsync(body);
-              setAdding(false);
+              await m.updateContact.mutateAsync({ id: editing.id, body });
+              setEditing(null);
             }}
           />
-        </div>
-      ) : null}
-      {contacts.data.length === 0 && !adding ? (
-        <div className="empty">
-          <p>No contacts yet. Add recruiters, hiring managers, and the people who refer you.</p>
-        </div>
-      ) : null}
-      <ul className="entry-list">
-        {shown.map((c) => (
-          <ContactRow key={c.id} contact={c} />
-        ))}
-      </ul>
-    </section>
+        ) : null}
+      </SlideDrawer>
+    </>
   );
 }

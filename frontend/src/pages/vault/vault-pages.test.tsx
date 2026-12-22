@@ -5,10 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/api";
-import type { Entry, EntryInput, Profile } from "../../lib/vault";
+import type { Entry, EntryInput, Profile, VaultSummary } from "../../lib/vault";
 import { EntryForm, StateBadge } from "./entries";
 import { liveSelection, reviewOrder, usefulSuggestions } from "./imports";
 import { parseTags } from "./StoriesTab";
+import { sectionOf, skillsByLevel, vaultSentence } from "./VaultPage";
 
 function entry(id: string, over: Partial<Entry> = {}): Entry {
   return {
@@ -137,5 +138,39 @@ describe("StateBadge", () => {
     expect(screen.getByText("Parent is a draft")).toBeInTheDocument();
     rerender(<StateBadge entry={{ verified: true, usable: true }} />);
     expect(screen.getByText("Verified")).toBeInTheDocument();
+  });
+});
+
+describe("vault page helpers", () => {
+  it("says how much is verified and what needs a check", () => {
+    const of = (verified: number, needs_review: number) =>
+      ({ kinds: { role: { total: verified + needs_review, verified } }, needs_review }) as unknown as VaultSummary;
+    expect(vaultSentence(of(1, 0))).toMatch(/^1 verified fact\. Only verified facts/);
+    expect(vaultSentence(of(12, 1))).toBe("12 verified facts. 1 draft needs your check before it can be used.");
+    expect(vaultSentence(of(12, 3))).toBe("12 verified facts. 3 drafts need your check before they can be used.");
+  });
+
+  it("shows a line in the section of the role or project it belongs to", () => {
+    const all = [
+      entry("role", { kind: "role" }),
+      entry("project", { kind: "project" }),
+      entry("won", { parent_id: "role" }),
+      entry("built", { parent_id: "project" }),
+      entry("go", { kind: "skill" }),
+    ];
+    expect(sectionOf(all[2]!, all)).toBe(sectionOf(all[0]!, all));
+    expect(sectionOf(all[3]!, all)).toBe(sectionOf(all[1]!, all));
+    expect(sectionOf(all[3]!, all)).toBe("projects");
+    expect(sectionOf(all[4]!, all)).toBe("skills");
+  });
+
+  it("groups skills by level, best first, and leaves out empty levels", () => {
+    const skill = (id: string, level?: string) => entry(id, { kind: "skill", data: { name: id, level } });
+    const groups = skillsByLevel([skill("a"), skill("b", "familiar"), skill("c", "expert"), skill("d", "expert")]);
+    expect(groups.map(([label, list]) => [label, list.map((e) => e.id)])).toEqual([
+      ["Expert", ["c", "d"]],
+      ["Familiar", ["b"]],
+      ["No level", ["a"]],
+    ]);
   });
 });

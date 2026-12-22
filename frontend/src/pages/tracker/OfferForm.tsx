@@ -13,6 +13,8 @@ import {
   type PayPeriod,
 } from "../../lib/tracker";
 
+export type OfferField = "bonus" | "pto_days" | "schedule" | "commute_minutes" | "equity_notes" | "benefits_notes" | "growth_notes";
+
 function intOrNull(value: string): number | null {
   const t = value.trim();
   if (!t) return null;
@@ -23,10 +25,13 @@ function intOrNull(value: string): number | null {
 export function OfferForm({
   initial,
   defaultCurrency,
+  focus,
   onSubmit,
   onCancel,
 }: {
   initial: Offer | null;
+  /** The field to start in, when a blank one was picked. */
+  focus?: OfferField;
   defaultCurrency: string;
   onSubmit: (body: OfferInput) => Promise<unknown>;
   onCancel?: () => void;
@@ -50,14 +55,16 @@ export function OfferForm({
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof v) => (value: string) => setV((cur) => ({ ...cur, [k]: value }));
 
+  const start = (k: OfferField) => (focus === k ? { "data-autofocus": true } : {});
+
   const base = parseMoney(v.base);
   const hours = Number(v.hours_per_week) || 40;
   const preview =
     base && !Number.isNaN(base)
-      ? `${formatMoney(annualCents(base, v.base_period as PayPeriod, hours), v.currency)}/yr · ${formatMoney(
+      ? `${formatMoney(annualCents(base, v.base_period as PayPeriod, hours), v.currency)} a year, ${formatMoney(
           hourlyCents(base, v.base_period as PayPeriod, hours),
           v.currency,
-        )}/hr`
+        )} an hour`
       : "";
 
   async function submit(e: FormEvent) {
@@ -94,7 +101,7 @@ export function OfferForm({
   }
 
   return (
-    <form className="entry-form" onSubmit={submit}>
+    <form className="stack" onSubmit={submit}>
       <div className="form-grid">
         <Field label="Base pay" required inputMode="decimal" value={v.base} hint={preview} onChange={(e) => set("base")(e.target.value)} />
         <SelectField
@@ -108,35 +115,35 @@ export function OfferForm({
         />
         <Field label="Hours per week" inputMode="numeric" value={v.hours_per_week} onChange={(e) => set("hours_per_week")(e.target.value)} />
         <Field label="Currency" maxLength={3} value={v.currency} onChange={(e) => set("currency")(e.target.value)} />
-        <Field label="Yearly bonus (optional)" inputMode="decimal" value={v.bonus} onChange={(e) => set("bonus")(e.target.value)} />
-        <Field label="PTO days (optional)" inputMode="numeric" value={v.pto_days} onChange={(e) => set("pto_days")(e.target.value)} />
+        <Field label="Yearly bonus (optional)" inputMode="decimal" value={v.bonus} {...start("bonus")} onChange={(e) => set("bonus")(e.target.value)} />
+        <Field label="Paid days off (optional)" inputMode="numeric" value={v.pto_days} {...start("pto_days")} onChange={(e) => set("pto_days")(e.target.value)} />
         <Field
           label="Schedule (optional)"
           maxLength={200}
-          value={v.schedule}
-          hint="For example: Mon–Fri 7–3:30"
+          value={v.schedule} {...start("schedule")}
+          hint="For example: Mon to Fri, 7:00 to 3:30"
           onChange={(e) => set("schedule")(e.target.value)}
         />
         <Field
           label="Commute, minutes one way (optional)"
           inputMode="numeric"
-          value={v.commute_minutes}
+          value={v.commute_minutes} {...start("commute_minutes")}
           onChange={(e) => set("commute_minutes")(e.target.value)}
         />
         <Field label="Decide by (optional)" type="date" value={v.deadline} onChange={(e) => set("deadline")(e.target.value)} />
         <Field label="Bonus details (optional)" value={v.bonus_notes} onChange={(e) => set("bonus_notes")(e.target.value)} />
         <div className="span-2">
-          <TextAreaField label="Stock or equity (optional)" rows={2} value={v.equity_notes} onChange={(e) => set("equity_notes")(e.target.value)} />
+          <TextAreaField label="Stock or equity (optional)" rows={2} value={v.equity_notes} {...start("equity_notes")} onChange={(e) => set("equity_notes")(e.target.value)} />
         </div>
         <div className="span-2">
-          <TextAreaField label="Growth path (optional)" rows={2} value={v.growth_notes} onChange={(e) => set("growth_notes")(e.target.value)} />
+          <TextAreaField label="Growth path (optional)" rows={2} value={v.growth_notes} {...start("growth_notes")} onChange={(e) => set("growth_notes")(e.target.value)} />
         </div>
         <div className="span-2">
-          <TextAreaField label="Benefits (optional)" rows={2} value={v.benefits_notes} onChange={(e) => set("benefits_notes")(e.target.value)} />
+          <TextAreaField label="Benefits (optional)" rows={2} value={v.benefits_notes} {...start("benefits_notes")} onChange={(e) => set("benefits_notes")(e.target.value)} />
         </div>
       </div>
       {error ? <Notice>{error}</Notice> : null}
-      <div className="row">
+      <div className="row drawer-foot">
         <Button type="submit" busy={busy}>
           Save offer
         </Button>

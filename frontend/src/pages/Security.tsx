@@ -3,39 +3,33 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Button, Card, Field, Notice } from "../components/ui";
+import { Button, Field, FullPageLoader, Notice, SettingRow } from "../components/ui";
 import { api, errorMessage, type MfaSetup, type SessionInfo } from "../lib/api";
 import { ssoErrorMessage, useAuthStatus, useMe, useRefreshAuth } from "../lib/auth";
-import { SettingsNav } from "./settings/SettingsNav";
+import { formatAgo, formatDate } from "../lib/tracker";
+import { SettingsLayout } from "./settings/SettingsLayout";
 
 export function SecurityPage() {
   const [params] = useSearchParams();
   return (
-    <div className="page">
-      <header className="page-head">
-        <h1>Settings</h1>
-      </header>
-      <SettingsNav />
-      <p className="muted">Sign-in protection and active sessions for your account.</p>
+    <SettingsLayout at="security" sub="How you sign in, and where you're signed in now.">
       {params.get("welcome") ? (
-        <Notice tone="success">
-          Your account is ready. Next, turn on two-factor authentication below.
-        </Notice>
+        <Notice tone="success">Your account is ready. Next, turn on two-step sign-in below.</Notice>
       ) : null}
       {params.get("sso_error") ? <Notice>{ssoErrorMessage(params.get("sso_error"))}</Notice> : null}
-      <MfaCard />
-      <SsoCard />
-      <SessionsCard />
-      <PasswordCard />
-    </div>
+      <TwoStep />
+      <SingleSignOn />
+      <Password />
+      <Devices />
+    </SettingsLayout>
   );
 }
 
-// --- Two-factor ----------------------------------------------------------------------
+// --- Two-step sign-in ----------------------------------------------------------------------
 
 type MfaStep = "idle" | "password" | "scan" | "codes";
 
-function MfaCard() {
+function TwoStep() {
   const me = useMe();
   const refresh = useRefreshAuth();
   const [step, setStep] = useState<MfaStep>("idle");
@@ -124,14 +118,9 @@ function MfaCard() {
     });
   };
 
+  if (me.isPending) return <FullPageLoader />;
   return (
-    <Card
-      title="Two-factor authentication"
-      description="Ask for a code from an authenticator app (such as Aegis, 2FAS, or 1Password) each time you sign in."
-      actions={
-        <span className={`badge ${enabled ? "badge-ok" : "badge-warn"}`}>{enabled ? "On" : "Off"}</span>
-      }
-    >
+    <SettingRow title="Two-step sign-in" hint="A code from an authenticator app each time you sign in.">
       {error ? <Notice>{error}</Notice> : null}
 
       {step === "codes" && codes ? (
@@ -144,7 +133,13 @@ function MfaCard() {
           }}
         />
       ) : !enabled && step === "idle" ? (
-        <Button onClick={() => setStep("password")}>Turn on</Button>
+        <div className="next row-between">
+          <div>
+            <p className="strong">Off. Your vault holds your whole work history.</p>
+            <p className="small">Works with Aegis, 2FAS or 1Password.</p>
+          </div>
+          <Button onClick={() => setStep("password")}>Turn on</Button>
+        </div>
       ) : !enabled && step === "password" ? (
         <form className="stack narrow" onSubmit={startSetup}>
           <Field
@@ -171,18 +166,18 @@ function MfaCard() {
             {qr ? <img src={qr} alt="QR code to add CareerLine to your authenticator app" width={200} height={200} /> : null}
           </div>
           <div className="stack">
-            <ol className="plain-steps">
-              <li>Scan the QR code with your authenticator app.</li>
+            <ol className="steps">
+              <li>Scan the picture with your authenticator app.</li>
               <li>
-                Can't scan? Enter this key instead:
+                Can&apos;t scan? Enter this key instead:
                 <code className="secret" aria-label="Setup key">
                   {setup.secret.match(/.{1,4}/g)?.join(" ")}
                 </code>
               </li>
-              <li>Enter the 6-digit code the app shows.</li>
+              <li>Enter the 6 digits the app shows.</li>
             </ol>
             <Field
-              label="Authentication code"
+              label="Code"
               inputMode="numeric"
               autoComplete="one-time-code"
               maxLength={6}
@@ -203,17 +198,23 @@ function MfaCard() {
           </div>
         </form>
       ) : enabled && mode === "none" ? (
-        <div className="row">
-          <Button variant="secondary" onClick={() => setMode("regen")}>
-            New recovery codes
-          </Button>
-          <Button variant="danger" onClick={() => setMode("disable")}>
-            Turn off
-          </Button>
+        <div className="set-line">
+          <div>
+            <p className="strong text-ok">On</p>
+            <p className="muted small">You&apos;re asked for a code after your password.</p>
+          </div>
+          <div className="row">
+            <Button variant="secondary" onClick={() => setMode("regen")}>
+              New recovery codes
+            </Button>
+            <Button variant="ghost" onClick={() => setMode("disable")}>
+              Turn off
+            </Button>
+          </div>
         </div>
       ) : enabled ? (
         <form className="stack narrow" onSubmit={submitManage}>
-          <p className="muted">
+          <p>
             {mode === "disable"
               ? "Turning this off makes your account easier to break into."
               : "Your old recovery codes will stop working."}
@@ -228,7 +229,7 @@ function MfaCard() {
             onChange={(e) => setPassword(e.target.value)}
           />
           <Field
-            label="Authentication or recovery code"
+            label="Code from your app, or a recovery code"
             autoComplete="one-time-code"
             required
             value={code}
@@ -236,7 +237,7 @@ function MfaCard() {
           />
           <div className="row">
             <Button type="submit" busy={busy} variant={mode === "disable" ? "danger" : "primary"}>
-              {mode === "disable" ? "Turn off" : "Generate codes"}
+              {mode === "disable" ? "Turn off" : "Make new codes"}
             </Button>
             <Button type="button" variant="ghost" onClick={reset}>
               Cancel
@@ -244,7 +245,7 @@ function MfaCard() {
           </div>
         </form>
       ) : null}
-    </Card>
+    </SettingRow>
   );
 }
 
@@ -289,7 +290,7 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
         <Button variant="secondary" onClick={download}>
           Download
         </Button>
-        <Button onClick={onDone}>I've saved them</Button>
+        <Button onClick={onDone}>I&apos;ve saved them</Button>
       </div>
     </div>
   );
@@ -322,9 +323,7 @@ function describeAgent(ua: string | null): string {
   return os ? `${browser} on ${os}` : browser;
 }
 
-const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-function SessionsCard() {
+function Devices() {
   const qc = useQueryClient();
   const sessions = useQuery({
     queryKey: ["auth", "sessions"],
@@ -347,35 +346,41 @@ function SessionsCard() {
   }
 
   return (
-    <Card title="Active sessions" description="Devices currently signed in to your account.">
+    <SettingRow title="Signed-in devices" hint="Sign out anything you don't recognize.">
       {error ? <Notice>{error}</Notice> : null}
-      {sessions.isPending ? (
-        <p className="muted">Loading…</p>
-      ) : sessions.isError ? (
-        <Notice>{errorMessage(sessions.error)}</Notice>
-      ) : (
-        <ul className="session-list">
-          {sessions.data.map((s) => (
-            <li key={s.id} className="session">
-              <div>
-                <strong>{describeAgent(s.user_agent)}</strong>
-                {s.current ? <span className="badge badge-ok">This device</span> : null}
-                <p className="muted small">
-                  {s.ip ?? "Unknown IP"} · last active {fmt.format(new Date(s.last_seen_at))}
-                </p>
-              </div>
-              <Button variant="ghost" onClick={() => void revoke(s)}>
-                {s.current ? "Sign out" : "Revoke"}
-              </Button>
-            </li>
-          ))}
+      {sessions.isPending ? <FullPageLoader /> : null}
+      {sessions.isError ? <Notice>{errorMessage(sessions.error)}</Notice> : null}
+      {sessions.data ? (
+        <ul className="rows">
+          {sessions.data.map((s) => {
+            const device = describeAgent(s.user_agent);
+            return (
+              <li key={s.id}>
+                <div className="grow">
+                  <div className="row-title">{device}</div>
+                  <div className="muted small">
+                    {s.current ? "This device, active now" : `Last active ${formatAgo(s.last_seen_at)}`},{" "}
+                    {s.ip ?? "unknown address"}
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-label={s.current ? "Sign out" : `Sign out ${device}, last active ${formatAgo(s.last_seen_at)}`}
+                  onClick={() => void revoke(s)}
+                >
+                  Sign out
+                </Button>
+              </li>
+            );
+          })}
         </ul>
-      )}
-    </Card>
+      ) : null}
+    </SettingRow>
   );
 }
 
-// --- Password ----------------------------------------------------------------------------
+// --- Single sign-on and password ------------------------------------------------------------
 
 interface Identity {
   id: string;
@@ -385,7 +390,7 @@ interface Identity {
   last_login_at: string | null;
 }
 
-function SsoCard() {
+function SingleSignOn() {
   const status = useAuthStatus();
   const me = useMe();
   const qc = useQueryClient();
@@ -426,40 +431,42 @@ function SsoCard() {
   }
 
   return (
-    <Card title="Single sign-on" description={`Sign in with ${label} instead of your password.`}>
-      <div className="stack-sm">
-        {error ? <Notice>{error}</Notice> : null}
-        {ids.data?.length ? (
-          <ul className="files">
-            {ids.data.map((i) => (
-              <li key={i.id} className="file">
-                <span>{i.email || "Linked account"}</span>{" "}
-                <span className="muted small">
-                  {i.last_login_at ? `last used ${new Date(i.last_login_at).toLocaleDateString()}` : "not used yet"}
-                </span>{" "}
-                <button className="link-btn small" onClick={() => void unlink(i.id)}>
-                  Unlink
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted small">No {label} account is linked yet.</p>
-        )}
-        {me.data && !me.data.has_password ? (
-          <p className="small muted">This account signs in only with {label}. Set a password below to have a second way in.</p>
-        ) : null}
-        <div>
-          <Button variant="secondary" busy={busy} onClick={() => void link()}>
-            Link a {label} account
-          </Button>
-        </div>
+    <SettingRow title="Single sign-on" hint={`Sign in with ${label} instead of your password.`}>
+      {error ? <Notice>{error}</Notice> : null}
+      {ids.data?.length ? (
+        <ul className="rows">
+          {ids.data.map((i) => (
+            <li key={i.id}>
+              <div className="grow">
+                <div className="row-title">{i.email || "Linked account"}</div>
+                <div className="muted small">
+                  {i.last_login_at ? `Last used ${formatDate(i.last_login_at.slice(0, 10))}` : "Not used yet"}
+                </div>
+              </div>
+              <Button variant="ghost" size="sm" aria-label={`Unlink ${i.email || "account"}`} onClick={() => void unlink(i.id)}>
+                Unlink
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">No {label} account is linked yet.</p>
+      )}
+      {me.data && !me.data.has_password ? (
+        <p className="muted">
+          This account signs in only with {label}. Set a password below to have a second way in.
+        </p>
+      ) : null}
+      <div>
+        <Button variant="secondary" busy={busy} onClick={() => void link()}>
+          Link a {label} account
+        </Button>
       </div>
-    </Card>
+    </SettingRow>
   );
 }
 
-function PasswordCard() {
+function Password() {
   const me = useMe();
   const hasPassword = me.data?.has_password !== false;
   const qc = useQueryClient();
@@ -469,13 +476,14 @@ function PasswordCard() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setDone(false);
     if (next !== confirm) {
-      setError("New passwords don't match.");
+      setError("The two new passwords don't match.");
       return;
     }
     setBusy(true);
@@ -489,6 +497,7 @@ function PasswordCard() {
       setNext("");
       setConfirm("");
       setDone(true);
+      setOpen(false);
       await qc.invalidateQueries({ queryKey: ["auth", "sessions"] });
     } catch (err) {
       setError(errorMessage(err));
@@ -497,52 +506,79 @@ function PasswordCard() {
     }
   }
 
+  function close() {
+    setOpen(false);
+    setError(null);
+    setCurrent("");
+    setNext("");
+    setConfirm("");
+  }
+
   return (
-    <Card
-      title={hasPassword ? "Password" : "Set a password"}
-      description={
+    <SettingRow
+      title="Password"
+      hint={
         hasPassword
-          ? "Changing your password signs out every other device."
+          ? "Changing it signs out every other device."
           : "Optional. Lets you sign in without single sign-on. Works within 10 minutes of signing in."
       }
     >
-      <form className="stack narrow" onSubmit={onSubmit}>
-        {error ? <Notice>{error}</Notice> : null}
-        {done ? <Notice tone="success">{hasPassword ? "Password changed." : "Password set."}</Notice> : null}
-        {hasPassword ? (
+      {done ? <Notice tone="success">{hasPassword ? "Password changed." : "Password set."}</Notice> : null}
+      {open ? (
+        <form className="stack narrow" onSubmit={onSubmit}>
+          {error ? <Notice>{error}</Notice> : null}
+          {hasPassword ? (
+            <Field
+              label="Current password"
+              type="password"
+              autoComplete="current-password"
+              required
+              autoFocus
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+            />
+          ) : null}
           <Field
-            label="Current password"
+            label="New password"
             type="password"
-            autoComplete="current-password"
+            autoComplete="new-password"
             required
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
+            minLength={12}
+            hint="At least 12 characters."
+            value={next}
+            onChange={(e) => setNext(e.target.value)}
           />
-        ) : null}
-        <Field
-          label="New password"
-          type="password"
-          autoComplete="new-password"
-          required
-          minLength={12}
-          hint="At least 12 characters."
-          value={next}
-          onChange={(e) => setNext(e.target.value)}
-        />
-        <Field
-          label="Confirm new password"
-          type="password"
-          autoComplete="new-password"
-          required
-          value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
-        />
-        <div>
-          <Button type="submit" busy={busy}>
-            {hasPassword ? "Change password" : "Set password"}
+          <Field
+            label="New password again"
+            type="password"
+            autoComplete="new-password"
+            required
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+          />
+          <div className="row">
+            <Button type="submit" busy={busy}>
+              Save password
+            </Button>
+            <Button type="button" variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <div className="set-line">
+          <span>{hasPassword ? "Use at least 12 characters" : "No password yet"}</span>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setDone(false);
+              setOpen(true);
+            }}
+          >
+            {hasPassword ? "Change password" : "Set a password"}
           </Button>
         </div>
-      </form>
-    </Card>
+      )}
+    </SettingRow>
   );
 }

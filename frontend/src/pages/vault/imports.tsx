@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type ChangeEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Button, Card, Checkbox, FullPageLoader, Notice } from "../../components/ui";
+import { PageHead } from "../../components/PageHead";
+import { Button, Checkbox, FullPageLoader, Notice } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { formatDate } from "../../lib/tracker";
 import {
   KIND_LABEL,
   useEntries,
@@ -16,7 +18,7 @@ import {
   type Kind,
   type Profile,
 } from "../../lib/vault";
-import { EntryItem } from "./entries";
+import { ReviewLine } from "./entries";
 
 const ALL_KINDS = Object.keys(KIND_LABEL) as Kind[];
 
@@ -71,15 +73,21 @@ function formatSize(bytes: number): string {
 
 // --- list + upload --------------------------------------------------------------------------
 
-export function ImportsTab() {
+const STEPS = [
+  ["We read the text.", "The file itself isn't kept. The text is encrypted until you delete the import."],
+  ["You check each line.", "Keep it, fix it, or delete it."],
+  ["Verified lines join your vault.", "They count toward fit scores and new resumes."],
+] as const;
+
+export function ImportsSection() {
   const imports = useImports();
   const m = useVaultMutations();
   const navigate = useNavigate();
+  const [over, setOver] = useState(false);
+  const reading = m.upload.isPending;
 
-  async function onFile(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  async function read(file: File | undefined) {
+    if (!file || reading) return;
     try {
       const result = await m.upload.mutateAsync(file);
       navigate(`/vault/imports/${result.id}`);
@@ -88,72 +96,92 @@ export function ImportsTab() {
     }
   }
 
+  function onFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    void read(file);
+  }
+
   return (
-    <section className="stack" aria-label="Imports">
-      <Card
-        title="Import a resume"
-        description="We read the text and turn it into drafts for you to check. Nothing is used until you approve it."
+    <>
+      <p className="muted">Every line becomes a draft. Nothing is used until you say it's true.</p>
+      <div
+        className={`drop${over ? " is-over" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          void read(e.dataTransfer.files[0]);
+        }}
       >
-        <div className="upload">
-          <label className={`btn btn-primary${m.upload.isPending ? " is-busy" : ""}`}>
-            {m.upload.isPending ? <span className="spinner" aria-hidden="true" /> : null}
-            {m.upload.isPending ? "Reading your resume…" : "Choose a PDF or Word file"}
-            <input
-              type="file"
-              className="sr-only"
-              accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-              disabled={m.upload.isPending}
-              onChange={(e) => void onFile(e)}
-            />
-          </label>
-          <p className="muted small">
-            Up to 5 MB. The file itself isn't kept: only the text we read from it, encrypted, until you delete the
-            import.
-          </p>
-        </div>
-        {m.upload.error ? <Notice>{errorMessage(m.upload.error)}</Notice> : null}
-      </Card>
+        <h3>{reading ? "Reading your resume" : "Drop a PDF or Word file here"}</h3>
+        <label className="btn btn-primary file-btn" aria-disabled={reading || undefined}>
+          {reading ? <span className="spinner" aria-hidden="true" /> : null}
+          {reading ? "Reading" : "Choose a file"}
+          <input
+            type="file"
+            className="sr-only"
+            accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            disabled={reading}
+            onChange={onFile}
+          />
+        </label>
+        <p className="muted small">Up to 5 MB</p>
+      </div>
+      {m.upload.error ? <Notice>{errorMessage(m.upload.error)}</Notice> : null}
+
+      <ol className="rows vault-steps">
+        {STEPS.map(([what, detail], i) => (
+          <li key={what}>
+            <span className="step-number num" aria-hidden="true">
+              {i + 1}
+            </span>
+            <div>
+              <div className="row-title">{what}</div>
+              <div className="muted small">{detail}</div>
+            </div>
+          </li>
+        ))}
+      </ol>
 
       {imports.isPending ? <FullPageLoader /> : null}
       {imports.isError ? <Notice>{errorMessage(imports.error)}</Notice> : null}
       {imports.data?.length ? (
-        <>
-          <h2 className="section-title">Past imports</h2>
-          <ul className="entry-list">
+        <section className="sec">
+          <h3>Past imports</h3>
+          <ul className="rows">
             {imports.data.map((imp) => (
               <ImportRow key={imp.id} imp={imp} />
             ))}
           </ul>
-        </>
+        </section>
       ) : null}
-    </section>
+    </>
   );
 }
 
 function ImportRow({ imp }: { imp: ImportSummary }) {
+  const left = imp.drafts_remaining;
   return (
-    <li className="entry">
-      <div className="entry-main">
-        <div className="entry-text">
-          <div className="entry-title-row">
-            <span className="entry-title">{imp.filename}</span>
-            {imp.drafts_remaining ? (
-              <span className="badge badge-warn">{imp.drafts_remaining} to review</span>
-            ) : (
-              <span className="badge badge-ok">Reviewed</span>
-            )}
-          </div>
-          <p className="muted small">
-            {new Date(imp.created_at).toLocaleString()} · {formatSize(imp.size_bytes)} · {imp.stats.total ?? 0} drafts
-            found
-          </p>
-        </div>
-        <div className="entry-actions">
-          <Link className="btn btn-secondary" to={`/vault/imports/${imp.id}`}>
-            {imp.drafts_remaining ? "Review" : "Open"}
-          </Link>
+    <li>
+      <div className="grow">
+        <div className="row-title">{imp.filename}</div>
+        <div className="muted small">
+          {formatDate(imp.created_at)}, {formatSize(imp.size_bytes)}, {imp.stats.total ?? 0} drafts found
         </div>
       </div>
+      <span className={left ? "due" : "muted"}>{left ? `${left} to check` : "All checked"}</span>
+      <Link
+        className="btn btn-secondary btn-sm"
+        to={`/vault/imports/${imp.id}`}
+        aria-label={`${left ? "Review" : "Open"} ${imp.filename}`}
+      >
+        {left ? "Review" : "Open"}
+      </Link>
     </li>
   );
 }
@@ -168,9 +196,9 @@ export function ImportReview({ id }: { id: string }) {
   if (detail.isPending || entries.isPending || profile.isPending) return <FullPageLoader />;
   if (detail.isError) {
     return (
-      <div className="stack">
+      <div className="page">
+        <PageHead back={{ to: "/vault/imports", label: "All imports" }} title="Review import" />
         <Notice>{errorMessage(detail.error)}</Notice>
-        <Link to="/vault/imports">Back to imports</Link>
       </div>
     );
   }
@@ -240,55 +268,75 @@ function Review({ imp, all, profile }: { imp: ImportDetail; all: Entry[]; profil
   }
 
   const sections = imp.stats.sections ?? [];
+  const found = imp.stats.total ?? 0;
 
   return (
-    <section className="stack" aria-label="Review import">
-      <div className="row-between">
-        <div>
-          <Link to="/vault/imports" className="small">
-            ← All imports
-          </Link>
-          <h2>Review {imp.filename}</h2>
-          <p className="muted small">
-            {imp.stats.total ?? 0} drafts found
+    <div className="page">
+      <PageHead
+        back={{ to: "/vault/imports", label: "All imports" }}
+        title={`Review ${imp.filename}`}
+        sub={
+          <>
+            {found} drafts found
             {sections.length ? ` in ${sections.join(", ")}` : ""}. {drafts.length} left to review.
-          </p>
+          </>
+        }
+        actions={
+          <Button variant="secondary" onClick={() => setFinishing(true)}>
+            Delete import
+          </Button>
+        }
+      />
+
+      {finishing ? (
+        <div className="panel stack-sm import-finish" role="group" aria-label="Delete import">
+          <p className="strong">Delete this import? Lines you approved stay in your vault.</p>
+          <Checkbox
+            checked={discard}
+            onChange={(e) => setDiscard(e.target.checked)}
+            label={`Also discard the ${drafts.length} draft${drafts.length === 1 ? "" : "s"} I haven't approved`}
+          />
+          <div className="row">
+            <Button variant="danger" busy={m.removeImport.isPending} onClick={() => void finish()}>
+              Delete import
+            </Button>
+            <Button variant="ghost" onClick={() => setFinishing(false)}>
+              Keep it
+            </Button>
+          </div>
         </div>
-      </div>
+      ) : null}
+      {error ? <Notice>{error}</Notice> : null}
 
-      {(imp.stats.total ?? 0) === 0 ? (
-        <Notice tone="info">
-          We couldn't find sections like Experience or Education in this file. You can still copy facts from the
-          text on the left into your vault by hand.
-        </Notice>
-      ) : (
-        <Notice tone="info">
-          These drafts were guessed from your resume&apos;s layout. Check each one against your records, fix anything
-          that&apos;s off, then approve it.
-        </Notice>
-      )}
-
-      <div className="review-grid">
-        <aside className="review-source" aria-label="Text read from the file">
-          <h3 className="section-title">What we read</h3>
+      <div className="import-review">
+        <aside aria-label="Text read from the file">
+          <h2>What we read</h2>
           <pre tabIndex={0}>{imp.text || "(no text found)"}</pre>
         </aside>
 
-        <div className="stack">
+        <div>
           <Suggestions suggestions={imp.suggestions} profile={profile} />
 
+          <h2>{found ? "Check each line" : "No lines found"}</h2>
+          <p className="muted">
+            {found
+              ? "These were guessed from the layout. Compare them with your records, fix what's off, then approve them."
+              : "We couldn't find sections like Experience or Education in this file. You can still copy facts from the text into your vault by hand."}
+          </p>
+
           {drafts.length ? (
-            <div className="bulk-bar" role="toolbar" aria-label="Bulk actions">
+            <div className="bulk" role="toolbar" aria-label="Bulk actions">
               <Checkbox
                 label={allSelected ? "Clear selection" : `Select all ${drafts.length} drafts`}
                 checked={allSelected}
                 onChange={(e) => setSelected(e.target.checked ? new Set(drafts.map((d) => d.id)) : new Set())}
               />
-              <div className="row">
-                <Button disabled={!live.length} busy={bulkBusy} onClick={() => void approveSelected()}>
+              <div className="row push">
+                <Button size="sm" disabled={!live.length} busy={bulkBusy} onClick={() => void approveSelected()}>
                   Approve selected ({live.length})
                 </Button>
                 <Button
+                  size="sm"
                   variant="secondary"
                   disabled={!live.length || bulkBusy}
                   onClick={() => void discardSelected()}
@@ -298,53 +346,23 @@ function Review({ imp, all, profile }: { imp: ImportDetail; all: Entry[]; profil
               </div>
             </div>
           ) : null}
-          {error ? <Notice>{error}</Notice> : null}
 
-          <ul className="entry-list">
+          <ul>
             {ordered.map(({ entry, depth }) => (
-              <EntryItem
+              <ReviewLine
                 key={entry.id}
                 entry={entry}
                 entries={all}
                 depth={depth}
-                showKind
                 kindChoices={ALL_KINDS}
-                select={
-                  entry.verified ? undefined : { checked: selected.has(entry.id), onChange: (on) => toggle(entry.id, on) }
-                }
+                checked={selected.has(entry.id)}
+                onCheck={(on) => toggle(entry.id, on)}
               />
             ))}
           </ul>
-
-          <Card
-            title="Finish"
-            description="Delete this import when you're done. Approved entries stay in your vault either way."
-          >
-            {finishing ? (
-              <div className="stack-sm">
-                <Checkbox
-                  checked={discard}
-                  onChange={(e) => setDiscard(e.target.checked)}
-                  label={`Also discard the ${drafts.length} draft${drafts.length === 1 ? "" : "s"} I haven't approved`}
-                />
-                <div className="row">
-                  <Button variant="danger" busy={m.removeImport.isPending} onClick={() => void finish()}>
-                    Delete import
-                  </Button>
-                  <Button variant="ghost" onClick={() => setFinishing(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <Button variant="secondary" onClick={() => setFinishing(true)}>
-                Delete import…
-              </Button>
-            )}
-          </Card>
         </div>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -365,8 +383,12 @@ function Suggestions({ suggestions, profile }: { suggestions: Partial<Profile>; 
   }
 
   return (
-    <Card title="Profile details found" description="Pick the ones to copy into your profile.">
-      <ul className="suggestions">
+    <section className="panel stack import-profile">
+      <div>
+        <h2>Profile details found</h2>
+        <p className="muted">Pick the ones to copy into your profile.</p>
+      </div>
+      <ul className="stack-sm">
         {offers.map((o) => (
           <li key={o.key}>
             <Checkbox
@@ -384,15 +406,23 @@ function Suggestions({ suggestions, profile }: { suggestions: Partial<Profile>; 
                   <strong>{SUGGESTION_LABELS[o.key]}:</strong> {o.value}
                 </>
               }
-              hint={o.replaces ? `Replaces “${o.replaces}”` : undefined}
+              hint={o.replaces ? `Replaces "${o.replaces}"` : undefined}
             />
           </li>
         ))}
       </ul>
       {m.saveProfile.error ? <Notice>{errorMessage(m.saveProfile.error)}</Notice> : null}
-      <Button variant="secondary" disabled={!chosen.size} busy={m.saveProfile.isPending} onClick={() => void apply()}>
-        Apply to profile
-      </Button>
-    </Card>
+      <div>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!chosen.size}
+          busy={m.saveProfile.isPending}
+          onClick={() => void apply()}
+        >
+          Apply to profile
+        </Button>
+      </div>
+    </section>
   );
 }

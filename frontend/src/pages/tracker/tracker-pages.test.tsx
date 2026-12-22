@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type { AgendaItem, Offer } from "../../lib/tracker";
 import { summary } from "../../lib/tracker-fixtures";
 import { groupAgenda } from "./AgendaTab";
 import { MoveMenu } from "./Board";
+import { closedSummary, ListTab, sortApplications } from "./ListTab";
 import { bestIds, groupByCurrency } from "./OffersTab";
-import { sortApplications } from "./TrackerPage";
 
 function offer(id: string, over: Partial<Offer> = {}): Offer {
   return {
@@ -98,13 +100,69 @@ describe("agenda and list", () => {
   });
 });
 
+describe("application list", () => {
+  function renderList() {
+    const apps = [
+      summary({ id: "r", title: "Rejected Job", stage: "rejected" }),
+      summary({ id: "w", title: "Withdrawn Job", stage: "withdrawn" }),
+      summary({ id: "later", title: "Later Job", next_due: { due_on: "2026-11-20", due_time: null, title: "x", source: "reminder" } }),
+      summary({ id: "soon", title: "Soon Job", next_due: { due_on: "2026-11-05", due_time: null, title: "x", source: "reminder" } }),
+    ];
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ListTab apps={apps} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return () => screen.getAllByRole("link", { name: / Job$/ }).map((l) => l.textContent);
+  }
+
+  it("starts with what's due soonest and folds closed ones", async () => {
+    const titles = renderList();
+    expect(titles()).toEqual(["Soon Job", "Later Job"]);
+    await userEvent.click(screen.getByRole("button", { name: /2 closed/ }));
+    expect(titles()).toHaveLength(4);
+  });
+
+  it("finds a closed application without unfolding first", async () => {
+    const titles = renderList();
+    await userEvent.type(screen.getByLabelText("Search applications"), "rejected");
+    expect(titles()).toEqual(["Rejected Job"]);
+  });
+
+  it("counts closed ones by outcome", () => {
+    expect(closedSummary([summary({ stage: "rejected" }), summary({ stage: "rejected" }), summary({ stage: "withdrawn" })])).toBe(
+      "2 rejected, 1 withdrawn",
+    );
+  });
+});
+
 describe("MoveMenu", () => {
   it("moves a card without dragging", async () => {
     const onMove = vi.fn();
     render(<MoveMenu app={{ id: "a", title: "Security Engineer", stage: "saved" }} onMove={onMove} />);
-    const menu = screen.getByLabelText("Move Security Engineer to");
-    expect(menu).toHaveValue("saved");
-    await userEvent.selectOptions(menu, "applied");
+    await userEvent.click(screen.getByRole("button", { name: "Move stage: Security Engineer" }));
+    const menu = screen.getByRole("menu");
+    // Every stage but the one it's already in.
+    expect(within(menu).queryByRole("menuitem", { name: /Saved/ })).not.toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /Applied/ }));
     expect(onMove).toHaveBeenCalledWith("applied");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("works with the keyboard alone, and Escape changes nothing", async () => {
+    const onMove = vi.fn();
+    render(<MoveMenu app={{ id: "a", title: "Security Engineer", stage: "saved" }} onMove={onMove} />);
+    const button = screen.getByRole("button", { name: "Move stage: Security Engineer" });
+    await userEvent.tab();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getAllByRole("menuitem")[0]).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
+    expect(onMove).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Enter}{ArrowDown}{Enter}");
+    expect(onMove).toHaveBeenCalledWith("screening");
   });
 });

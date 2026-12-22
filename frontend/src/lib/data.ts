@@ -40,11 +40,16 @@ export const TABLE_LABELS: Record<string, string> = {
   interview_preps: "interview preps",
 };
 
+function singular(label: string): string {
+  if (label === "resumes and letters") return "resume or letter";
+  return label.endsWith("ies") ? `${label.slice(0, -3)}y` : label.slice(0, -1);
+}
+
 export function importSummary(r: ImportResult): string {
   const parts = Object.entries(TABLE_LABELS)
     .map(([table, label]) => [r.imported[table] ?? 0, label] as const)
     .filter(([n]) => n > 0)
-    .map(([n, label]) => `${n} ${label}`);
+    .map(([n, label]) => `${n} ${n === 1 ? singular(label) : label}`);
   return parts.length ? parts.join(", ") : "nothing (the export was empty)";
 }
 

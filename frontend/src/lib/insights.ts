@@ -65,13 +65,42 @@ export function useInsights(days: string) {
 }
 
 export function percent(rate: number | null): string {
-  return rate === null ? "—" : `${Math.round(rate * 100)}%`;
+  return rate === null ? "" : `${Math.round(rate * 100)}%`;
 }
 
 export function days(n: number | null): string {
-  if (n === null) return "—";
+  if (n === null) return "No replies yet";
   const rounded = Math.round(n * 10) / 10;
   return `${rounded} day${rounded === 1 ? "" : "s"}`;
+}
+
+const BEFORE: Record<FunnelStep["stage"], string> = {
+  applied: "",
+  screening: "before the first screen",
+  interviewing: "before an interview",
+  offer: "before an offer",
+  accepted: "at the offer",
+};
+
+/** "6 of 9 applications got a reply. Most stop before the first screen." */
+export function insightSentence(d: Pick<Insights, "totals" | "funnel">): string {
+  const { applied, responded } = d.totals;
+  const replies = `${responded} of ${applied} application${applied === 1 ? "" : "s"} got a reply.`;
+  const drops = d.funnel.slice(1).map((s, i) => ({ stage: s.stage, lost: d.funnel[i]!.count - s.count }));
+  const worst = drops.reduce((a, b) => (b.lost > a.lost ? b : a), { stage: "applied" as FunnelStep["stage"], lost: 0 });
+  // With one or two applications there's no pattern to point at.
+  if (applied < 3 || !worst.lost) return replies;
+  return `${replies} ${worst.lost > applied / 2 ? "Most stop" : "The biggest drop is"} ${BEFORE[worst.stage]}.`;
+}
+
+/** Which source answers most, with a warning while the numbers are small. */
+export function sourceSentence(sources: SourceRow[]): string {
+  const best = [...sources]
+    .filter((s) => s.responded > 0)
+    .sort((a, b) => (b.response_rate ?? 0) - (a.response_rate ?? 0) || b.applied - a.applied)[0];
+  if (!best) return "No source has answered yet.";
+  const line = `${best.source} answered most often: ${best.responded} of ${best.applied}.`;
+  return best.applied < 10 ? `${line} That's a small number, so don't read much into it.` : line;
 }
 
 /** "Oct 5" from "2026-10-05", without time-zone shifts. */

@@ -32,12 +32,15 @@ export function useFollowUps(days = 10) {
   });
 }
 
+export function draftFollowUp(id: string, method: "rules" | "ai"): Promise<FollowUpDraft> {
+  return api<FollowUpDraft>(`/tracker/applications/${id}/follow-up/draft`, { method: "POST", body: { method } });
+}
+
 export function useFollowUpMutations() {
   const qc = useQueryClient();
   return {
     draft: useMutation({
-      mutationFn: ({ id, method }: { id: string; method: "rules" | "ai" }) =>
-        api<FollowUpDraft>(`/tracker/applications/${id}/follow-up/draft`, { method: "POST", body: { method } }),
+      mutationFn: ({ id, method }: { id: string; method: "rules" | "ai" }) => draftFollowUp(id, method),
     }),
     sent: useMutation({
       mutationFn: ({ id, subject, body }: { id: string; subject: string; body: string }) =>

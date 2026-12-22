@@ -1,0 +1,232 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Today, Jobs, one posting, and Search setup. */
+
+.today {
+  --side-w: 390px;
+}
+.today .next h2 {
+  font-size: 21px;
+  margin: 4px 0 3px;
+}
+.today-none {
+  padding: 13px 0;
+}
+.pipeline {
+  margin-top: 12px;
+}
+.pipeline .big,
+.pipeline .small {
+  display: block;
+}
+
+/* ---- The list ---------------------------------------------------------------- */
+.jobs-tools {
+  display: flex;
+  gap: 10px;
+  padding: 14px 20px 14px var(--gutter);
+  border-bottom: 1px solid var(--border);
+}
+.jobs-tools select {
+  width: auto;
+  font-weight: 600;
+  font-size: 14.5px;
+}
+.job-row {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  padding: 14px 20px 14px var(--gutter);
+  border-bottom: 1px solid var(--border);
+}
+.job-row:hover {
+  background: var(--surface-2);
+}
+.job-row.is-on {
+  background: var(--accent-soft);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.job-title {
+  font-weight: 620;
+  color: var(--text);
+  text-decoration: none;
+}
+.job-title:hover {
+  color: var(--text);
+}
+/* The whole row opens the job, through its one link. */
+.job-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.job-title:focus-visible {
+  outline: none;
+}
+.job-title:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: -3px;
+}
+.job-row.is-on .fit-p {
+  background: var(--bg);
+}
+.jobs-weak {
+  padding: 10px 10px 10px var(--gutter);
+  border-bottom: 1px solid var(--border);
+}
+.jobs-none,
+.jobs-keys {
+  padding: 18px 20px 18px var(--gutter);
+}
+
+/* ---- What's picked -------------------------------------------------------------- */
+.job-details {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 100vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.job-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.job-head h2 {
+  font: 600 24px/1.2 var(--font-display);
+  letter-spacing: -0.02em;
+}
+.job-facts {
+  padding: 14px 0;
+  border-block: 1px solid var(--border);
+}
+.score-actions {
+  margin-left: -10px;
+}
+.posting-head {
+  gap: 16px;
+  margin-bottom: 26px;
+}
+.posting-head .page-actions {
+  flex: none;
+}
+.score-sum {
+  max-width: 520px;
+  margin-top: 8px;
+}
+.score-sum .data-table tbody th {
+  color: var(--text);
+  font-weight: 450;
+  font-size: inherit;
+  white-space: normal;
+}
+.score-sum .data-table :is(th, td) {
+  padding-block: 8px;
+}
+.score-sum .data-table .score-total :is(th, td) {
+  font-weight: 700;
+}
+
+/* ---- Search setup ------------------------------------------------------------------ */
+.sources-next {
+  margin-top: 36px;
+}
+.sources-note {
+  margin-top: 22px;
+}
+.pick-first {
+  max-width: 860px;
+}
+.rows > li:has(> .pick-row) {
+  padding: 0;
+}
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: calc(100% + 12px);
+  padding: 10px 6px;
+  margin: 0 -6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pick-row:hover {
+  background: var(--surface-hover);
+}
+.pick-row .grow > span {
+  display: block;
+}
+.pick-row > svg {
+  color: var(--text-muted);
+}
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+.check-grid legend {
+  margin-bottom: 10px;
+}
+.weight-bar {
+  position: relative;
+  width: 190px;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--border);
+}
+.weight-bar::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+}
+.weight-bar span {
+  position: absolute;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--accent);
+}
+.weight-bar .is-minus {
+  background: var(--warn);
+}
+input.weight-input {
+  width: 74px;
+  text-align: right;
+}
+.employer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) 36px;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 1080px) {
+  .job-row,
+  .jobs-tools {
+    padding-right: var(--gutter);
+  }
+}
+@media (max-width: 860px) {
+  .jobs-tools {
+    border-top: 1px solid var(--border);
+  }
+  .posting-head .grow {
+    flex: 1 1 0;
+  }
+  .posting-head .page-actions {
+    flex: 0 0 100%;
+  }
+  .check-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

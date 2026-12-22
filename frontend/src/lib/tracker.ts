@@ -30,6 +30,23 @@ export const STAGE_LABEL: Record<Stage, string> = {
   withdrawn: "Withdrawn",
 };
 
+export const WORK_MODE_LABEL: Record<WorkMode, string> = { onsite: "On-site", hybrid: "Hybrid", remote: "Remote" };
+
+export const ROLE_LABEL: Record<ContactRole, string> = {
+  recruiter: "Recruiter",
+  hiring_manager: "Hiring manager",
+  interviewer: "Interviewer",
+  referrer: "Referred you",
+  other: "Other",
+};
+
+export const REMINDER_KINDS: { value: ReminderKind; label: string }[] = [
+  { value: "follow_up", label: "Follow-up" },
+  { value: "deadline", label: "Deadline" },
+  { value: "interview", label: "Interview" },
+  { value: "task", label: "Task" },
+];
+
 export type PayPeriod = "hour" | "year";
 export type WorkMode = "onsite" | "hybrid" | "remote";
 export type Priority = "low" | "normal" | "high";
@@ -257,21 +274,87 @@ export function daysBetween(fromIso: string, toIso: string): number {
   return Math.round((Date.UTC(y2!, m2! - 1, d2!) - Date.UTC(y1!, m1! - 1, d1!)) / 86_400_000);
 }
 
-export function formatDate(isoDate: string | null | undefined): string {
-  if (!isoDate) return "";
+const LOCALE = "en-US";
+
+function asDate(isoDate: string): Date {
   const [y, m, d] = isoDate.split("-").map(Number);
-  return new Date(y!, m! - 1, d!).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return new Date(y!, m! - 1, d!);
 }
 
-export function formatDue(item: Pick<DueItem, "due_on" | "due_time">, today: string): string {
+/** "Dec 29", with the year only when it is more than half a year away in another year. */
+export function formatDate(isoDate: string | null | undefined, today: string = localToday()): string {
+  if (!isoDate) return "";
+  const far = isoDate.slice(0, 4) !== today.slice(0, 4) && Math.abs(daysBetween(today, isoDate)) > 180;
+  return asDate(isoDate).toLocaleDateString(LOCALE, {
+    month: "short",
+    day: "numeric",
+    ...(far ? { year: "numeric" } : {}),
+  });
+}
+
+/** "13:30:00" -> "1:30 PM" */
+export function formatTime(time: string): string {
+  const [h, m] = time.split(":").map(Number);
+  return new Date(2000, 0, 1, h!, m!).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
+}
+
+/** A timestamp as a calendar date here. Date-only values arrive as midnight UTC and keep their day. */
+export function localDate(timestamp: string): string {
+  if (timestamp.length <= 10 || /T00:00:00(\.0+)?(Z|\+00:00)$/.test(timestamp)) return timestamp.slice(0, 10);
+  return localToday(new Date(timestamp));
+}
+
+/** Today, Tomorrow, the weekday for the next 6 days, then "Dec 29". */
+export function formatDay(isoDate: string, today: string = localToday()): string {
+  const diff = daysBetween(today, isoDate);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Tomorrow";
+  if (diff === -1) return "Yesterday";
+  if (diff > 1 && diff < 7) return asDate(isoDate).toLocaleDateString(LOCALE, { weekday: "long" });
+  return formatDate(isoDate, today);
+}
+
+/** "Thursday, 1:30 PM", or how late it is. */
+export function formatDue(item: Pick<DueItem, "due_on" | "due_time">, today: string = localToday()): string {
   const diff = daysBetween(today, item.due_on);
-  const time = item.due_time ? ` ${item.due_time.slice(0, 5)}` : "";
-  if (diff === 0) return `Today${time}`;
-  if (diff === 1) return `Tomorrow${time}`;
-  if (diff === -1) return `Yesterday${time}`;
-  if (diff < 0) return `${-diff} days overdue`;
-  if (diff < 7) return `In ${diff} days${time}`;
-  return formatDate(item.due_on);
+  if (diff < -1) return `${-diff} days overdue`;
+  const day = formatDay(item.due_on, today);
+  return item.due_time ? `${day}, ${formatTime(item.due_time)}` : day;
+}
+
+/** The same, for the middle of a sentence: "due today", "due Thursday, 1:30 PM". */
+export function dueInWords(item: Pick<DueItem, "due_on" | "due_time">, today: string = localToday()): string {
+  return formatDue(item, today).replace(/^(Today|Tomorrow|Yesterday)/, (w) => w.toLowerCase());
+}
+
+/** When something happened, for the middle of a sentence: "today", "yesterday", "4 days ago", "Nov 22". */
+export function formatAgo(timestamp: string, today: string = localToday()): string {
+  const date = localDate(timestamp);
+  const ago = daysBetween(date, today);
+  if (ago === 0) return "today";
+  if (ago === 1) return "yesterday";
+  if (ago > 1 && ago < 7) return `${ago} days ago`;
+  return formatDate(date, today);
+}
+
+/** The next thing to do, in a few words. Deadlines come without a title of their own worth showing. */
+export function nextStep(due: DueItem): string {
+  if (due.source === "application_deadline") return "Apply";
+  if (due.source === "offer_deadline") return "Decide on the offer";
+  return due.title;
+}
+
+/** The same with its day: "Apply by Dec 29", "Decide by Sunday", "Send a thank-you note, tomorrow". */
+export function nextStepLine(due: DueItem, today: string = localToday()): string {
+  const day = dueInWords(due, today);
+  const verb = { application_deadline: "Apply", offer_deadline: "Decide" }[due.source];
+  if (!verb) return `${due.title}, ${day}`;
+  if (due.due_on < today) return `${verb}: ${day}`;
+  return due.due_on === today ? `${verb} today` : `${verb} by ${day}`;
+}
+
+export function sentenceCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export type AgendaGroup = "overdue" | "today" | "week" | "later";
@@ -282,6 +365,11 @@ export function agendaGroup(dueOn: string, today: string): AgendaGroup {
   if (diff === 0) return "today";
   if (diff <= 7) return "week";
   return "later";
+}
+
+/** Due now, or an offer to answer within a week. Those can't be moved, so they stand out sooner. */
+export function isPressing(due: Pick<DueItem, "due_on" | "source">, today: string): boolean {
+  return due.due_on <= today || (due.source === "offer_deadline" && agendaGroup(due.due_on, today) === "week");
 }
 
 // --- money ---------------------------------------------------------------------------------
@@ -303,7 +391,7 @@ export function centsToInput(cents: number | null | undefined): string {
 export function formatMoney(cents: number, currency = "USD", compact = false): string {
   const value = cents / 100;
   try {
-    return new Intl.NumberFormat(undefined, {
+    return new Intl.NumberFormat(LOCALE, {
       style: "currency",
       currency,
       notation: compact && value >= 10_000 ? "compact" : "standard",
@@ -315,17 +403,17 @@ export function formatMoney(cents: number, currency = "USD", compact = false): s
   }
 }
 
+/** "$88K to $102K a year", "$46 to $54 an hour", or "" when the pay isn't known. */
 export function formatPay(
   p: Pick<ApplicationSummary, "pay_min_cents" | "pay_max_cents" | "pay_period" | "currency">,
 ): string {
-  const { pay_min_cents: lo, pay_max_cents: hi, pay_period: period, currency } = p;
+  const lo = p.pay_min_cents ?? null;
+  const hi = p.pay_max_cents ?? null;
   if (lo === null && hi === null) return "";
-  const compact = period === "year";
-  const suffix = period === "hour" ? "/hr" : period === "year" ? "/yr" : "";
-  if (lo !== null && hi !== null && lo !== hi) {
-    return `${formatMoney(lo, currency, compact)}–${formatMoney(hi, currency, compact)}${suffix}`;
-  }
-  return `${formatMoney((lo ?? hi)!, currency, compact)}${suffix}`;
+  const money = (cents: number) => formatMoney(cents, p.currency, p.pay_period === "year");
+  const suffix = p.pay_period === "hour" ? " an hour" : p.pay_period === "year" ? " a year" : "";
+  if (lo !== null && hi !== null && lo !== hi) return `${money(lo)} to ${money(hi)}${suffix}`;
+  return `${money((lo ?? hi)!)}${suffix}`;
 }
 
 export const WEEKS_PER_YEAR = 52;
@@ -362,6 +450,17 @@ export function groupByStage(apps: ApplicationSummary[]): Record<Stage, Applicat
   >;
   for (const a of apps) out[a.stage].push(a);
   for (const s of STAGES) out[s] = sortForBoard(out[s]);
+  return out;
+}
+
+/** When each stage was reached, from the timeline. The applied date you typed in wins. */
+export function stageDates(detail: Pick<ApplicationDetail, "application" | "events">): Partial<Record<Stage, string>> {
+  const out: Partial<Record<Stage, string>> = {};
+  const moves = detail.events.filter((e) => e.kind === "stage_change" && e.data.to);
+  for (const e of [...moves].sort((a, b) => a.occurred_at.localeCompare(b.occurred_at))) {
+    out[e.data.to!] = localDate(e.occurred_at);
+  }
+  if (detail.application.applied_on) out.applied = detail.application.applied_on;
   return out;
 }
 

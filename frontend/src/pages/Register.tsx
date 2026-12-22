@@ -34,7 +34,7 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
       return;
     }
     if (password !== confirm) {
-      setError("Passwords don't match.");
+      setError("The two passwords don't match.");
       return;
     }
     setBusy(true);
@@ -56,7 +56,7 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
       title={firstRun ? "Set up CareerLine" : "Create your account"}
       subtitle={
         firstRun
-          ? "Create the owner account for this server. Registration closes after this unless you turn it on."
+          ? "You'll own this server. Sign-ups close after this unless you turn them on."
           : undefined
       }
       footer={
@@ -100,7 +100,7 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
           onChange={(e) => setPassword(e.target.value)}
         />
         <Field
-          label="Confirm password"
+          label="Password again"
           type="password"
           name="confirm"
           autoComplete="new-password"
@@ -113,7 +113,7 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
         </Button>
         {firstRun && status.data?.sso?.enabled ? (
           <>
-            <p className="divider-text muted small">or</p>
+            <p className="auth-or small">or</p>
             <SsoButton status={status.data} />
           </>
         ) : null}

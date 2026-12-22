@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ReactNode } from "react";
-import { Logo } from "./ui";
+import { Logo, ProofRow } from "./ui";
 
 export function AuthLayout({
   title,
@@ -15,32 +15,18 @@ export function AuthLayout({
 }) {
   return (
     <div className="auth-split">
-      <aside className="auth-proof" aria-label="About CareerLine">
-        <div className="brand brand-lg" style={{ color: "#ffffff" }}>
+      <aside className="auth-side" aria-label="About CareerLine">
+        <div className="brand">
           <Logo onDark /> <span>CareerLine</span>
         </div>
-
-        <div className="auth-proof-mid">
-          <p className="auth-proof-headline">
-            Every line on your
-            <br />
-            resume, backed by a fact.
-          </p>
-          <div className="auth-proof-list">
-            <div className="auth-proof-item">
-              <span>Cut late deliveries 18%</span>
-              <span className="auth-proof-line" aria-hidden="true" />
-              <span>Morning risk report, Lumen Freight</span>
-            </div>
-            <div className="auth-proof-item">
-              <span>Saved 12 hours a month</span>
-              <span className="auth-proof-line" aria-hidden="true" />
-              <span>Month-end automation, Orchard Credit Union</span>
-            </div>
-          </div>
+        <div>
+          <p className="auth-claim">Every line on your resume, backed by a fact.</p>
+          <ul>
+            <ProofRow claim="Cut late deliveries 18%" proof="Morning risk report, Lumen Freight" />
+            <ProofRow claim="Saved 12 hours a month" proof="Month-end automation, Orchard Credit Union" />
+          </ul>
         </div>
-
-        <p className="auth-proof-foot">Self-hosted. Your data stays on your server.</p>
+        <p>Self-hosted. Your data stays on your server.</p>
       </aside>
 
       <main className="auth-form-pane">
@@ -48,9 +34,11 @@ export function AuthLayout({
           <div className="auth-mobile-brand">
             <Logo /> <span>CareerLine</span>
           </div>
-          <h1>{title}</h1>
-          {subtitle ? <p className="muted" style={{ marginTop: 6 }}>{subtitle}</p> : null}
-          <div style={{ marginTop: 22 }}>{children}</div>
+          <div>
+            <h1>{title}</h1>
+            {subtitle ? <p className="muted">{subtitle}</p> : null}
+          </div>
+          {children}
           {footer ? <div className="auth-foot">{footer}</div> : null}
         </div>
       </main>

@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useMemo, useState, type FormEvent } from "react";
-import { Button, Checkbox, Field, FullPageLoader, Notice, TextAreaField } from "../../components/ui";
+import { CheckIcon } from "../../components/icons";
+import { Menu } from "../../components/Menu";
+import {
+  Button,
+  Checkbox,
+  ConfirmRow,
+  Field,
+  FullPageLoader,
+  Notice,
+  SlideDrawer,
+  TextAreaField,
+} from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   KIND_LABEL,
@@ -34,10 +45,9 @@ export function parseTags(raw: string): string[] {
   return out.slice(0, 20);
 }
 
-export function StoriesTab() {
+export function StoriesSection({ adding, onAdding }: { adding: boolean; onAdding: (open: boolean) => void }) {
   const stories = useStories();
   const entries = useEntries();
-  const [editing, setEditing] = useState<string | "new" | null>(null);
 
   if (stories.isPending || entries.isPending) return <FullPageLoader />;
   if (stories.isError) return <Notice>{errorMessage(stories.error)}</Notice>;
@@ -46,104 +56,94 @@ export function StoriesTab() {
   const byId = new Map(entries.data.map((e) => [e.id, e]));
 
   return (
-    <section className="stack" aria-label="Stories">
-      <div className="row-between tab-toolbar">
-        <p className="muted small">
-          STAR stories for interviews. Link each one to the vault facts it's based on.
-        </p>
-        {editing !== "new" ? <Button onClick={() => setEditing("new")}>Add story</Button> : null}
-      </div>
-
-      {editing === "new" ? (
-        <div className="card">
-          <h2>New story</h2>
-          <StoryForm entries={entries.data} onDone={() => setEditing(null)} />
-        </div>
-      ) : null}
-
-      {stories.data.length === 0 && editing !== "new" ? (
-        <div className="empty">
-          <p>No stories yet. A good first one: the achievement you're proudest of.</p>
-        </div>
-      ) : null}
-
-      <ul className="story-list">
-        {stories.data.map((s) =>
-          editing === s.id ? (
-            <li key={s.id} className="card">
-              <StoryForm story={s} entries={entries.data} onDone={() => setEditing(null)} />
-            </li>
-          ) : (
-            <StoryCard key={s.id} story={s} byId={byId} onEdit={() => setEditing(s.id)} />
-          ),
-        )}
-      </ul>
-    </section>
+    <>
+      <p className="muted">Situation, task, action, result. Interview prep matches these to likely questions.</p>
+      {stories.data.length ? (
+        stories.data.map((s) => <StoryBlock key={s.id} story={s} byId={byId} entries={entries.data} />)
+      ) : (
+        <p className="muted vault-none">No stories yet. A good first one: the achievement you're proudest of.</p>
+      )}
+      <SlideDrawer
+        open={adding}
+        wide
+        title="Add a story"
+        subtitle="Fill in what you remember. You can finish it later."
+        onClose={() => onAdding(false)}
+      >
+        <StoryForm entries={entries.data} onDone={() => onAdding(false)} />
+      </SlideDrawer>
+    </>
   );
 }
 
-function StoryCard({ story, byId, onEdit }: { story: Story; byId: Map<string, Entry>; onEdit: () => void }) {
+function StoryBlock({ story, byId, entries }: { story: Story; byId: Map<string, Entry>; entries: Entry[] }) {
   const m = useVaultMutations();
-  const [confirm, setConfirm] = useState(false);
+  const [open, setOpen] = useState<"edit" | "delete" | null>(null);
+  const error = m.updateStory.error ?? m.removeStory.error;
+  const backing = story.entry_ids
+    .map((id) => byId.get(id))
+    .filter((e): e is Entry => Boolean(e))
+    .map(entryTitle);
   return (
-    <li className="card story">
-      <div className="row-between">
-        <div className="entry-title-row">
-          <h2>{story.title}</h2>
-          {story.verified ? (
-            <span className="badge badge-ok">Verified</span>
-          ) : (
-            <span className="badge badge-warn">Draft</span>
-          )}
-        </div>
+    <article className="entry story">
+      <div className="row-between row-top">
         <div className="row">
-          <Button variant="ghost" onClick={onEdit}>
-            Edit
-          </Button>
-          {confirm ? (
-            <>
-              <Button variant="danger" busy={m.removeStory.isPending} onClick={() => m.removeStory.mutate(story.id)}>
-                Delete
-              </Button>
-              <Button variant="ghost" onClick={() => setConfirm(false)}>
-                Keep
-              </Button>
-            </>
-          ) : (
-            <Button variant="ghost" onClick={() => setConfirm(true)}>
-              Delete
-            </Button>
+          <h3>{story.title}</h3>
+          {story.verified ? null : (
+            <span className="badge badge-warn" title="Drafts are never used by the AI">
+              Draft
+            </span>
           )}
         </div>
+        <Menu
+          label={`Edit or delete: ${story.title}`}
+          items={[
+            { label: "Edit", onSelect: () => setOpen("edit") },
+            {
+              label: story.verified ? "Mark as draft" : "Verify",
+              onSelect: () => m.updateStory.mutate({ id: story.id, body: { verified: !story.verified } }),
+            },
+            { label: "Delete", danger: true, onSelect: () => setOpen("delete") },
+          ]}
+        />
       </div>
-      <dl className="star">
-        {STAR.filter(({ key }) => story[key]).map(({ key, label }) => (
-          <div key={key}>
-            <dt>{label}</dt>
-            <dd>{story[key]}</dd>
-          </div>
-        ))}
-      </dl>
-      {story.tags.length ? (
-        <div className="chips" aria-label="Tags">
-          {story.tags.map((t) => (
-            <span key={t} className="chip">
-              {t}
-            </span>
-          ))}
-        </div>
+      {open === "delete" ? (
+        <ConfirmRow
+          action="Delete"
+          busy={m.removeStory.isPending}
+          onConfirm={() => m.removeStory.mutate(story.id)}
+          onCancel={() => setOpen(null)}
+        >
+          Delete this story?
+        </ConfirmRow>
       ) : null}
-      {story.entry_ids.length ? (
-        <p className="small muted">
-          Based on:{" "}
-          {story.entry_ids
-            .map((id) => byId.get(id))
-            .filter((e): e is Entry => Boolean(e))
-            .map((e) => `${KIND_LABEL[e.kind]}: ${entryTitle(e)}`)
-            .join("; ")}
+      {error ? <Notice>{errorMessage(error)}</Notice> : null}
+      <StoryFacts story={story} />
+      {backing.length ? (
+        <p className="backed">
+          <CheckIcon />
+          <span>Backed by: {backing.join("; ")}</span>
         </p>
       ) : null}
-    </li>
+      {story.tags.length ? <p className="muted small">Tags: {story.tags.join(", ")}</p> : null}
+      <SlideDrawer open={open === "edit"} wide title="Edit story" onClose={() => setOpen(null)}>
+        <StoryForm story={story} entries={entries} onDone={() => setOpen(null)} />
+      </SlideDrawer>
+    </article>
+  );
+}
+
+/** The parts of a story, with the result in bold. Also used in interview prep. */
+export function StoryFacts({ story }: { story: Pick<Story, (typeof STAR)[number]["key"]> }) {
+  return (
+    <dl className="star">
+      {STAR.filter(({ key }) => story[key]).map(({ key, label }) => (
+        <div key={key}>
+          <dt>{label}</dt>
+          <dd className={key === "result" ? "strong" : undefined}>{story[key]}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -191,7 +191,7 @@ function StoryForm({ story, entries, onDone }: { story?: Story; entries: Entry[]
   }
 
   return (
-    <form className="entry-form" onSubmit={submit}>
+    <form onSubmit={submit}>
       <Field label="Title" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
       {STAR.map(({ key, label, hint }) => (
         <TextAreaField
@@ -209,7 +209,7 @@ function StoryForm({ story, entries, onDone }: { story?: Story; entries: Entry[]
         value={tags}
         onChange={(e) => setTags(e.target.value)}
       />
-      <fieldset className="link-picker">
+      <fieldset className="link-picker stack-sm">
         <legend>Based on these vault facts</legend>
         {entries.length > 8 ? (
           <Field label="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
@@ -230,10 +230,11 @@ function StoryForm({ story, entries, onDone }: { story?: Story; entries: Entry[]
                   }
                   label={
                     <>
-                      <span className="kind-tag">{KIND_LABEL[e.kind]}</span> {entryTitle(e)}
+                      {entryTitle(e)}
                       {!e.verified ? <span className="muted"> (draft)</span> : null}
                     </>
                   }
+                  hint={KIND_LABEL[e.kind]}
                 />
               </li>
             ))}
@@ -249,7 +250,7 @@ function StoryForm({ story, entries, onDone }: { story?: Story; entries: Entry[]
         hint="Drafts are never used by the AI."
       />
       {error ? <Notice>{errorMessage(error)}</Notice> : null}
-      <div className="row">
+      <div className="row drawer-foot">
         <Button type="submit" busy={busy}>
           {story ? "Save story" : "Add story"}
         </Button>

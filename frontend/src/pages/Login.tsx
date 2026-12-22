@@ -68,7 +68,7 @@ export function LoginPage() {
           </Notice>
         ) : null}
         {s ? <SsoButton status={s} /> : null}
-        {s?.sso?.enabled && s.password_login !== false ? <p className="divider-text muted small">or</p> : null}
+        {s?.sso?.enabled && s.password_login !== false ? <p className="auth-or small">or</p> : null}
         {s?.password_login !== false ? (
           <form className="stack" onSubmit={onSubmit} noValidate>
             {error ? <Notice>{error}</Notice> : null}

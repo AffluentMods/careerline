@@ -305,7 +305,7 @@ export function entrySubtitle(e: Pick<Entry, "kind" | "data">): string {
   const s = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : "");
   switch (e.kind) {
     case "role":
-      return [s("employer"), s("location")].filter(Boolean).join(" · ");
+      return [s("employer"), s("location")].filter(Boolean).join(", ");
     case "project":
       return s("your_role");
     case "certification":
@@ -321,29 +321,92 @@ export function entrySubtitle(e: Pick<Entry, "kind" | "data">): string {
   }
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
+/** "2022-03" -> "March 2022", "2018" -> "2018" */
 export function formatPartialDate(value: unknown): string {
   if (typeof value !== "string" || !value) return "";
   const [y, m] = value.split("-");
   return m ? `${MONTHS[Number(m) - 1] ?? m} ${y}` : (y ?? "");
 }
 
+/** "March 2022 to now", "January to April 2023", "earned September 2021" */
 export function entryDates(e: Pick<Entry, "kind" | "data">): string {
   const d = e.data;
   if (e.kind === "certification") {
-    if (d.status === "in_progress") return d.target_date ? `Target ${formatPartialDate(d.target_date)}` : "In progress";
+    if (d.status === "in_progress") {
+      return d.target_date ? `in progress, aiming for ${formatPartialDate(d.target_date)}` : "in progress";
+    }
     const earned = formatPartialDate(d.earned_on);
     const expires = formatPartialDate(d.expires_on);
-    return [earned && `Earned ${earned}`, expires && `expires ${expires}`].filter(Boolean).join(", ");
+    if (d.status === "expired") return expires ? `expired ${expires}` : "expired";
+    return [earned && `earned ${earned}`, expires && `expires ${expires}`].filter(Boolean).join(", ");
   }
-  if (!("start" in d) && !("end" in d)) return "";
   const start = formatPartialDate(d.start);
   const end = formatPartialDate(d.end);
-  const ongoing = e.kind === "education" && d.status === "in_progress" ? "In progress" : "Present";
-  if (!start && !end) return "";
-  if (!end) return start ? `${start} – ${ongoing}` : "";
-  return start ? `${start} – ${end}` : end;
+  if (e.kind === "education" && d.status === "in_progress") {
+    return [start && `since ${start}`, end ? `finishing ${end}` : "in progress"].filter(Boolean).join(", ");
+  }
+  if (!start) return end;
+  if (!end) return e.kind === "education" ? start : `${start} to now`;
+  if (start === end) return start;
+  const [startMonth, startYear] = start.split(" ");
+  return startYear && end.endsWith(` ${startYear}`) ? `${startMonth} to ${end}` : `${start} to ${end}`;
+}
+
+/** "18% fewer in six months": the number behind an achievement. */
+export function metricText(e: Pick<Entry, "kind" | "data">): string {
+  const m = e.kind === "achievement" ? (e.data.metric as Record<string, string> | null | undefined) : null;
+  if (!m?.value) return "";
+  const unit = m.unit ? (/^[%xX+]/.test(m.unit) ? m.unit : ` ${m.unit}`) : "";
+  return [`${m.value}${unit}`, m.context].filter(Boolean).join(" ");
+}
+
+/** What a draft claims, as a sentence that can be answered with yes or no. */
+export function draftClaim(e: Pick<Entry, "kind" | "data">, parent?: Pick<Entry, "kind" | "data">): string {
+  const s = (k: string) => (typeof e.data[k] === "string" ? (e.data[k] as string).trim() : "");
+  const at = (name: string) => (name ? ` at ${name}` : "");
+  const stop = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+  const dates = entryDates(e);
+  switch (e.kind) {
+    case "skill":
+      return `You have used ${s("name")}${s("level") ? `, at ${/^[aeiou]/.test(s("level")) ? "an" : "a"} ${s("level")} level` : ""}.`;
+    case "role":
+      return `You worked as ${s("title")}${at(s("employer"))}${dates ? `, ${dates}` : ""}.`;
+    case "project":
+      return `You worked on ${s("name")}${s("your_role") ? ` as ${s("your_role")}` : ""}${dates ? `, ${dates}` : ""}.`;
+    case "certification": {
+      const what = `${s("name")}${s("issuer") ? ` from ${s("issuer")}` : ""}`;
+      if (s("status") === "in_progress") return `You are working toward ${what}.`;
+      if (s("status") === "expired") return `You held ${what}, and it has expired.`;
+      return `You earned ${what}${s("earned_on") ? ` in ${formatPartialDate(s("earned_on"))}` : ""}.`;
+    }
+    case "education": {
+      const what = entryTitle(e);
+      const where = s("credential") ? at(s("institution")) : "";
+      return s("status") === "in_progress" ? `You are studying for ${what}${where}.` : `You completed ${what}${where}.`;
+    }
+    case "link":
+      return `This is your ${s("label")} link: ${s("url")}`;
+    default: {
+      const metric = metricText(e);
+      const where = parent ? `${parent.kind === "role" ? "As" : "In"} ${entryTitle(parent)}: ` : "You did this: ";
+      return `${where}${stop(s("text"))}${metric ? ` Result: ${stop(metric)}` : ""}`;
+    }
+  }
 }
 
 export type EntryState = "verified" | "draft" | "blocked";

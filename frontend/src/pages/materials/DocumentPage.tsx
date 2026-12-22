@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Button, Card, FullPageLoader, Notice, SelectField, TextAreaField } from "../../components/ui";
+import { CheckIcon, FlagIcon } from "../../components/icons";
+import { Menu, type MenuItem } from "../../components/Menu";
+import { PageHead } from "../../components/PageHead";
+import {
+  Button,
+  ConfirmRow,
+  DoneMark,
+  FullPageLoader,
+  Notice,
+  SlideDrawer,
+  TextAreaField,
+} from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   docItems,
@@ -11,10 +22,18 @@ import {
   useDiff,
   useDocument,
   useMaterialsMutations,
+  type AtsCheck,
   type DocDetail,
   type DocItem,
   type LetterContent,
+  type ResumeEntry,
+  type Review,
 } from "../../lib/materials";
+import { useWide } from "../../lib/useWide";
+import { useProfile } from "../../lib/vault";
+
+const BACK = { to: "/materials", label: "Back to materials" };
+type Format = "pdf" | "docx";
 
 export function DocumentPage() {
   const { id = "" } = useParams();
@@ -23,437 +42,561 @@ export function DocumentPage() {
   if (doc.isError) {
     return (
       <div className="page">
+        <PageHead back={BACK} title="Document" />
         <Notice>{errorMessage(doc.error)}</Notice>
-        <Link to="/materials">Back to materials</Link>
       </div>
     );
   }
-  return <DocumentView doc={doc.data} />;
+  return <DocumentView key={id} doc={doc.data} />;
 }
 
-const STATUS: Record<DocItem["status"], { label: string; cls: string }> = {
-  linked: { label: "Linked", cls: "badge-ok" },
-  approved: { label: "Approved by you", cls: "" },
-  flagged: { label: "Needs review", cls: "badge-warn" },
-};
+export function documentTitle(doc: Pick<DocDetail, "kind" | "is_master" | "target_title" | "title">): string {
+  if (doc.is_master) return "Master resume";
+  if (!doc.target_title) return doc.title;
+  return `${doc.kind === "resume" ? "Resume" : "Cover letter"} for ${doc.target_title}`;
+}
 
-function ItemRow({ doc, item }: { doc: DocDetail; item: DocItem }) {
+function DocumentView({ doc }: { doc: DocDetail }) {
   const m = useMaterialsMutations();
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(item.text);
-  const [showSources, setShowSources] = useState(item.status === "flagged");
-  const s = STATUS[item.status];
-  const patch = (action: "approve" | "edit" | "remove") =>
-    m.patchItem.mutateAsync({ docId: doc.id, itemId: item.id, action, text }).then(() => setEditing(false));
+  const navigate = useNavigate();
+  const wide = useWide();
+  const [picked, setPicked] = useState<string | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const items = docItems(doc);
+  const flagged = items.filter((i) => i.status === "flagged").length;
+  const chosen = items.find((i) => i.id === picked);
+  const shown = chosen ?? items.find((i) => i.status === "flagged") ?? items[0];
+
+  const save = (format: Format) => m.attach.mutate({ id: doc.id, format });
+  const more: MenuItem[] = [
+    ...(flagged ? [] : [{ label: "Download Word", href: exportUrl(doc.id, "docx"), download: true }]),
+    ...(doc.application_id && !flagged
+      ? [
+          { label: "Save PDF to the application", onSelect: () => save("pdf") },
+          { label: "Save Word file to the application", onSelect: () => save("docx") },
+        ]
+      : []),
+    ...(doc.application_id ? [{ label: "Open the application", to: `/tracker/applications/${doc.application_id}` }] : []),
+    ...(doc.posting_id ? [{ label: "Open the job posting", to: `/jobs/postings/${doc.posting_id}` }] : []),
+    { label: "Delete", danger: true, onSelect: () => setDeleting(true) },
+  ];
 
   return (
-    <li className={`doc-item doc-item-${item.status}`}>
-      {editing ? (
-        <div className="stack-sm">
-          <TextAreaField label="Edit" rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} />
-          <div className="row">
-            <Button busy={m.patchItem.isPending} onClick={() => void patch("edit")}>
-              Save
-            </Button>
-            <Button variant="ghost" onClick={() => setEditing(false)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="doc-item-main">
-            <p className="doc-item-text">{item.text}</p>
-            {item.status !== "linked" ? <span className={`badge ${s.cls}`}>{s.label}</span> : null}
-          </div>
-          {item.reason && item.status !== "linked" ? <p className="small text-danger">{item.reason}</p> : null}
-          <div className="row doc-item-actions">
-            <button className="link-btn small" aria-expanded={showSources} onClick={() => setShowSources(!showSources)}>
-              {showSources ? "Hide sources" : `Sources (${item.fact_ids.length})`}
-            </button>
-            <button className="link-btn small" onClick={() => setEditing(true)}>
-              Edit
-            </button>
-            {item.status === "flagged" ? (
-              <button className="link-btn small" onClick={() => void patch("approve")}>
-                Approve as true
-              </button>
-            ) : null}
-            <button className="link-btn small" onClick={() => void patch("remove")}>
-              Remove
-            </button>
-          </div>
-          {showSources ? (
-            <ul className="sources">
-              {item.fact_ids.length ? (
-                item.fact_ids.map((fid) => <li key={fid}>{doc.sources[fid] ?? "Unknown fact"}</li>)
+    <div className="page">
+      <div className="ruled doc-head">
+        <PageHead
+          back={BACK}
+          title={documentTitle(doc)}
+          sub={doc.is_master ? null : doc.target_company}
+          actions={
+            <>
+              {isResume(doc) && !doc.is_master ? (
+                <Button variant="ghost" onClick={() => setComparing(true)}>
+                  Compare with master
+                </Button>
+              ) : null}
+              {flagged ? (
+                <Button disabled title="Check the marked lines first">
+                  Download PDF
+                </Button>
               ) : (
-                <li className="muted">No verified fact cited.</li>
+                <a className="btn btn-primary" href={exportUrl(doc.id, "pdf")} download>
+                  Download PDF
+                </a>
               )}
-            </ul>
+              <Menu label="More for this document" items={more} />
+            </>
+          }
+        />
+        {deleting ? (
+          <ConfirmRow
+            action="Delete"
+            busy={m.remove.isPending}
+            onConfirm={async () => {
+              await m.remove.mutateAsync(doc.id);
+              navigate("/materials");
+            }}
+            onCancel={() => setDeleting(false)}
+          >
+            Delete this document? Files you already saved to an application stay there.
+          </ConfirmRow>
+        ) : null}
+        {m.attach.data ? (
+          <Notice tone="success">
+            Saved as {m.attach.data.filename} on the{" "}
+            <Link to={`/tracker/applications/${m.attach.data.application_id}`}>application</Link>.
+          </Notice>
+        ) : null}
+        {m.attach.error ? <Notice>{errorMessage(m.attach.error)}</Notice> : null}
+        {doc.stale ? (
+          <Notice tone="info">Your vault changed after this was made. Write a new one to include the changes.</Notice>
+        ) : null}
+      </div>
+
+      <div className="split doc-split">
+        <div className="paper-desk">
+          <Paper doc={doc} selected={wide ? shown?.id : picked} onSelect={setPicked} />
+          <p className="muted small paper-note">
+            {doc.method === "ai" ? `Written by ${doc.model}` : "Built straight from your vault"}.
+            {doc.kind === "cover_letter" ? " The date, greeting and sign-off are added when you download it." : ""}
+          </p>
+        </div>
+        <aside className="split-main doc-side" aria-label="Check this document">
+          {wide && shown ? (
+            <section aria-label="Selected line">
+              <h2 className="next-lead">Selected line</h2>
+              <Line key={shown.id} doc={doc} item={shown} />
+            </section>
           ) : null}
-        </>
-      )}
-    </li>
+          <BeforeYouSend doc={doc} lines={items.length} flagged={flagged} onShowFlagged={setPicked} items={items} />
+        </aside>
+      </div>
+
+      <SlideDrawer open={!wide && Boolean(chosen)} title="Selected line" onClose={() => setPicked(null)}>
+        {chosen ? <Line key={chosen.id} doc={doc} item={chosen} /> : null}
+      </SlideDrawer>
+      <SlideDrawer open={comparing} wide title="Compared with your master resume" onClose={() => setComparing(false)}>
+        <Compare doc={doc} />
+      </SlideDrawer>
+    </div>
   );
 }
 
-function ResumeBody({ doc }: { doc: DocDetail }) {
+// --- the page as it will look ------------------------------------------------------------------
+
+interface PaperProps {
+  doc: DocDetail;
+  selected: string | null | undefined;
+  onSelect: (id: string) => void;
+}
+
+function Paper({ doc, selected, onSelect }: PaperProps) {
+  const profile = useProfile();
+  const p = profile.data;
+  const line = (item: DocItem) => (
+    <button
+      type="button"
+      className={`paper-line${item.status === "flagged" ? " is-flagged" : ""}`}
+      aria-pressed={selected === item.id}
+      onClick={() => onSelect(item.id)}
+    >
+      {item.text}
+      {item.status === "flagged" ? <span className="sr-only"> (needs a check)</span> : null}
+    </button>
+  );
+  return (
+    <article className="paper" aria-label="Preview">
+      <header>
+        <p className="paper-name">{p?.full_name || "Your name"}</p>
+        <p>{[p?.location_text, p?.email, p?.phone].filter(Boolean).join(", ")}</p>
+      </header>
+      {isResume(doc) ? (
+        <ResumeSheet doc={doc} line={line} />
+      ) : (
+        (doc.content as LetterContent).paragraphs.map((item) => (
+          <div key={item.id} className="paper-par">
+            {line(item)}
+          </div>
+        ))
+      )}
+    </article>
+  );
+}
+
+function ResumeSheet({ doc, line }: { doc: DocDetail; line: (item: DocItem) => ReactNode }) {
   if (!isResume(doc)) return null;
   const c = doc.content;
-  return (
-    <div className="doc">
-      {c.summary ? (
-        <section>
-          <h2 className="doc-heading">Summary</h2>
-          <ul className="doc-items">
-            <ItemRow doc={doc} item={c.summary} />
-          </ul>
-        </section>
-      ) : null}
-      {c.experience.length ? (
-        <section>
-          <h2 className="doc-heading">Experience</h2>
-          {c.experience.map((e) => (
-            <div key={e.fact_id} className="doc-entry">
-              <p>
-                <strong>{e.title}</strong>
-                {e.employer ? `, ${e.employer}` : ""}
-              </p>
-              <p className="muted small">{[e.location, e.dates].filter(Boolean).join(" | ")}</p>
-              <ul className="doc-items">
-                {e.bullets.map((b) => (
-                  <ItemRow key={b.id} doc={doc} item={b} />
-                ))}
-              </ul>
-            </div>
+  const entry = (e: ResumeEntry, name: string) => (
+    <div key={e.fact_id} className="paper-entry">
+      <div className="paper-entry-head">
+        <strong>{name}</strong>
+        <span>{e.dates.replace(/ [\u2013\u2014] /g, " to ")}</span>
+      </div>
+      {e.bullets.length ? (
+        <ul>
+          {e.bullets.map((b) => (
+            <li key={b.id}>{line(b)}</li>
           ))}
-        </section>
+        </ul>
+      ) : null}
+    </div>
+  );
+  return (
+    <>
+      {c.summary ? <Block title="Summary">{line(c.summary)}</Block> : null}
+      {c.experience.length ? (
+        <Block title="Experience">
+          {c.experience.map((e) => entry(e, [e.title, e.employer].filter(Boolean).join(", ")))}
+        </Block>
       ) : null}
       {c.projects.length ? (
-        <section>
-          <h2 className="doc-heading">Projects</h2>
-          {c.projects.map((p) => (
-            <div key={p.fact_id} className="doc-entry">
-              <p>
-                <strong>{p.name}</strong>
-                {p.role ? ` | ${p.role}` : ""}
-              </p>
-              <ul className="doc-items">
-                {p.bullets.map((b) => (
-                  <ItemRow key={b.id} doc={doc} item={b} />
-                ))}
-              </ul>
-            </div>
-          ))}
-        </section>
+        <Block title="Projects">{c.projects.map((e) => entry(e, [e.name, e.role].filter(Boolean).join(", ")))}</Block>
       ) : null}
       {c.education.length ? (
-        <section>
-          <h2 className="doc-heading">Education</h2>
+        <Block title="Education">
           {c.education.map((e) => (
             <p key={e.fact_id}>{e.text}</p>
           ))}
-        </section>
+        </Block>
       ) : null}
       {c.certifications.length ? (
-        <section>
-          <h2 className="doc-heading">Certifications</h2>
+        <Block title="Certifications">
           {c.certifications.map((e) => (
             <p key={e.fact_id}>{e.text}</p>
           ))}
-        </section>
+        </Block>
       ) : null}
       {c.skills.length ? (
-        <section>
-          <h2 className="doc-heading">Skills</h2>
+        <Block title="Skills">
           {c.skills.map((g) => (
             <p key={g.category}>
-              <strong>{g.category}:</strong> {g.names.join(", ")}
+              {g.category ? <strong>{g.category}: </strong> : null}
+              {g.names.join(", ")}
             </p>
           ))}
-        </section>
+        </Block>
       ) : null}
-    </div>
+    </>
   );
 }
 
-function LetterBody({ doc }: { doc: DocDetail }) {
-  const c = doc.content as LetterContent;
+function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="doc">
-      <p className="muted small">Greeting, date, and sign-off are added when you export.</p>
-      <ul className="doc-items">
-        {c.paragraphs.map((p) => (
-          <ItemRow key={p.id} doc={doc} item={p} />
-        ))}
-      </ul>
-    </div>
+    <section>
+      <h2>{title}</h2>
+      {children}
+    </section>
   );
 }
 
-function DiffCard({ doc }: { doc: DocDetail }) {
-  const [open, setOpen] = useState(false);
-  const diff = useDiff(doc.id, open);
-  return (
-    <Card
-      title="Compared with your master resume"
-      actions={
-        <Button variant="ghost" onClick={() => setOpen(!open)}>
-          {open ? "Hide" : "Show"}
-        </Button>
-      }
-    >
-      {open && diff.data ? (
-        <>
-          <p className="muted small">
-            {diff.data.added} line{diff.data.added === 1 ? "" : "s"} added, {diff.data.removed} removed.
-          </p>
-          <pre className="diff">
-            {diff.data.ops.map((o, i) => (
-              <span key={i} className={`diff-${o.op}`}>
-                {o.op === "added" ? "+ " : o.op === "removed" ? "- " : "  "}
-                {o.text}
-                {"\n"}
-              </span>
-            ))}
-          </pre>
-        </>
-      ) : null}
-      {open && diff.isError ? <Notice>{errorMessage(diff.error)}</Notice> : null}
-    </Card>
-  );
-}
+// --- one line and the facts behind it ------------------------------------------------------------
 
-function ReviewCard({ doc }: { doc: DocDetail }) {
+function Line({ doc, item }: { doc: DocDetail; item: DocItem }) {
   const m = useMaterialsMutations();
-  const review = doc.content.review;
-  const hasJob = Boolean(doc.posting_id || doc.application_id);
-  if (!hasJob) return null;
-  const changes = review?.changes ?? [];
-  const missing = review?.missing ?? [];
-  const canAdd = missing.filter((x) => x.supported);
-  const gaps = missing.filter((x) => !x.supported);
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(item.text);
+  const patch = async (action: "approve" | "edit" | "remove") => {
+    try {
+      await m.patchItem.mutateAsync({ docId: doc.id, itemId: item.id, action, text });
+      setEditing(false);
+    } catch {
+      // shown below
+    }
+  };
+  const busy = (action: string) => m.patchItem.isPending && m.patchItem.variables?.action === action;
+  const facts = item.fact_ids.length;
+
   return (
-    <Card
-      title="Second opinion"
-      description="A separate AI pass reads it like a recruiter would and tightens weak lines. Rewrites that don't match your facts are thrown away."
-    >
-      {review?.error ? <Notice tone="info">The review didn&apos;t run: {review.error}</Notice> : null}
-      {review?.summary ? <p>{review.summary}</p> : null}
-      {review && !review.error ? (
+    <div className="stack-sm doc-line">
+      {editing ? (
+        <>
+          <TextAreaField
+            label="Edit line"
+            rows={4}
+            maxLength={2000}
+            value={text}
+            hint="It's checked against your vault again when you save."
+            onChange={(e) => setText(e.target.value)}
+          />
+          <div className="row">
+            <Button size="sm" busy={busy("edit")} disabled={!text.trim()} onClick={() => void patch("edit")}>
+              Save line
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setText(item.text);
+                setEditing(false);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p>{item.text}</p>
+      )}
+
+      {item.status === "flagged" ? (
+        <div className="ask">
+          <p className="line-state">
+            <FlagIcon />
+            Not backed by your vault
+          </p>
+          {item.reason ? <p className="small">{item.reason}</p> : null}
+        </div>
+      ) : (
+        <div className="next">
+          <p className="line-state">
+            <CheckIcon />
+            {item.status === "approved"
+              ? "Approved by you"
+              : `Backed by ${facts} vault fact${facts === 1 ? "" : "s"}`}
+          </p>
+          {item.fact_ids.map((id) => (
+            <p key={id} className="small">
+              {doc.sources[id] ?? "A fact that's no longer in your vault"}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {editing ? null : (
+        <div className="row">
+          {item.status === "flagged" ? (
+            <Button size="sm" busy={busy("approve")} onClick={() => void patch("approve")}>
+              It&apos;s true, keep it
+            </Button>
+          ) : null}
+          <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
+            Edit line
+          </Button>
+          <Button variant="ghost" size="sm" busy={busy("remove")} onClick={() => void patch("remove")}>
+            Remove line
+          </Button>
+        </div>
+      )}
+      {m.patchItem.error ? <Notice>{errorMessage(m.patchItem.error)}</Notice> : null}
+    </div>
+  );
+}
+
+// --- before you send it ---------------------------------------------------------------------------
+
+function BeforeYouSend({
+  doc,
+  lines,
+  flagged,
+  items,
+  onShowFlagged,
+}: {
+  doc: DocDetail;
+  lines: number;
+  flagged: number;
+  items: DocItem[];
+  onShowFlagged: (id: string) => void;
+}) {
+  const m = useMaterialsMutations();
+  const [format, setFormat] = useState<Format | null>(null);
+  const check = useAtsCheck(doc.id, format ?? "pdf", format !== null);
+  const review = doc.content.review;
+  const reviewed = Boolean(review && !review.error);
+  const hasJob = Boolean(doc.posting_id || doc.application_id);
+  const failing = check.data?.checks.filter((c) => !c.ok).length ?? 0;
+
+  return (
+    <section className="doc-checks">
+      <h2>Before you send it</h2>
+      <ul className="rows">
+        <li>
+          <DoneMark done={!flagged} />
+          <div className="grow">
+            <div className="row-title">Fact check</div>
+            <div className="muted small">
+              {flagged
+                ? `${flagged} of ${lines} lines ${flagged === 1 ? "isn't" : "aren't"} backed yet`
+                : lines === 1
+                  ? "The line is backed"
+                  : `All ${lines} lines are backed`}
+            </div>
+          </div>
+          {flagged ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onShowFlagged(items.find((i) => i.status === "flagged")!.id)}
+            >
+              Show
+            </Button>
+          ) : null}
+        </li>
+        <li>
+          <DoneMark done={Boolean(check.data) && !failing} />
+          <div className="grow">
+            <div className="row-title">Screening software check</div>
+            <div className="muted small">
+              {check.isFetching
+                ? "Reading the file"
+                : check.data
+                  ? failing
+                    ? `${failing} thing${failing === 1 ? "" : "s"} to fix in the ${check.data.format === "pdf" ? "PDF" : "Word file"}`
+                    : `The ${check.data.format === "pdf" ? "PDF" : "Word file"} reads well`
+                  : "Reads the PDF the way they do"}
+            </div>
+          </div>
+          {format === null ? (
+            <Button variant="secondary" size="sm" aria-label="Check the PDF" onClick={() => setFormat("pdf")}>
+              Run
+            </Button>
+          ) : null}
+        </li>
+        {check.isError || check.data ? (
+          <li>
+            <div className="grow stack-sm">
+              {check.isError ? <Notice>{errorMessage(check.error)}</Notice> : null}
+              {check.data ? <AtsResult result={check.data} /> : null}
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => setFormat(format === "docx" ? "pdf" : "docx")}
+              >
+                Check the {format === "docx" ? "PDF" : "Word file"} instead
+              </button>
+            </div>
+          </li>
+        ) : null}
+        {hasJob ? (
+          <li>
+            <DoneMark done={reviewed} />
+            <div className="grow">
+              <div className="row-title">Second opinion</div>
+              <div className="muted small">
+                {reviewed ? reviewSentence(review!) : "An AI reads it like a recruiter and tightens weak lines"}
+              </div>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-label={reviewed ? "Review again" : "Get a second opinion"}
+              busy={m.review.isPending}
+              onClick={() => m.review.mutate(doc.id)}
+            >
+              {reviewed ? "Again" : "Get"}
+            </Button>
+          </li>
+        ) : null}
+        {hasJob && (review || m.review.error) ? (
+          <li>
+            <div className="grow stack-sm">
+              {m.review.error ? <Notice>{errorMessage(m.review.error)}</Notice> : null}
+              {review ? <ReviewResult review={review} /> : null}
+            </div>
+          </li>
+        ) : null}
+      </ul>
+    </section>
+  );
+}
+
+function reviewSentence(review: Review): string {
+  const changes = review.changes?.length ?? 0;
+  return changes ? `${changes} line${changes === 1 ? "" : "s"} improved` : "No lines needed changing";
+}
+
+function ReviewResult({ review }: { review: Review }) {
+  const changes = review.changes ?? [];
+  const thrown = review.discarded?.length ?? 0;
+  const canAdd = (review.missing ?? []).filter((x) => x.supported);
+  const gaps = (review.missing ?? []).filter((x) => !x.supported);
+  if (review.error) return <Notice tone="info">The review didn&apos;t run: {review.error}</Notice>;
+  return (
+    <>
+      {review.summary ? <p>{review.summary}</p> : null}
+      {thrown ? (
         <p className="muted small">
-          {changes.length ? `${changes.length} line${changes.length === 1 ? "" : "s"} improved` : "No lines needed changing"}
-          {review.discarded?.length ? `; ${review.discarded.length} suggestion${review.discarded.length === 1 ? "" : "s"} rejected for adding things your facts don't say` : ""}.
+          {thrown} suggestion{thrown === 1 ? " was" : "s were"} thrown away for adding things your facts don&apos;t say.
         </p>
       ) : null}
       {changes.length ? (
-        <details className="review-changes">
-          <summary className="small">What changed</summary>
-          <ul className="stack-sm">
+        <details>
+          <summary>What changed</summary>
+          <ul className="stack-sm details-body">
             {changes.map((c) => (
-              <li key={c.item_id} className="small">
-                <span className="diff-removed">{c.before}</span>
+              <li key={c.item_id}>
+                <del>{c.before}</del>
                 <br />
-                <span className="diff-added">{c.after}</span>
-                {c.why ? <span className="muted"> ({c.why})</span> : null}
+                <ins>{c.after}</ins>
+                {c.why ? <div className="muted small">{c.why}</div> : null}
               </li>
             ))}
           </ul>
         </details>
       ) : null}
       {canAdd.length ? (
-        <p className="small">
-          <strong>The job asks for, and your facts support:</strong> {canAdd.map((x) => x.requirement).join(", ")}. Consider
-          making these visible.
+        <p>
+          <strong>The job asks for these, and your facts back them:</strong> {canAdd.map((x) => x.requirement).join(", ")}.
+          Consider making them visible.
         </p>
       ) : null}
       {gaps.length ? (
-        <p className="small">
-          <strong>Real gaps</strong> (not in your facts, so not added): {gaps.map((x) => x.requirement).join(", ")}.
+        <p>
+          <strong>Real gaps,</strong> not in your facts, so not added: {gaps.map((x) => x.requirement).join(", ")}.
         </p>
       ) : null}
-      {m.review.error ? <Notice>{errorMessage(m.review.error)}</Notice> : null}
-      <div>
-        <Button variant="secondary" busy={m.review.isPending} onClick={() => m.review.mutate(doc.id)}>
-          {review && !review.error ? "Review again" : "Get a second opinion"}
-        </Button>
-      </div>
-    </Card>
+    </>
   );
 }
 
-function AtsCard({ doc, format }: { doc: DocDetail; format: "pdf" | "docx" }) {
-  const [run, setRun] = useState(false);
-  const check = useAtsCheck(doc.id, format, run);
-  const [showText, setShowText] = useState(false);
-  const r = check.data;
+function AtsResult({ result: r }: { result: AtsCheck }) {
+  const k = r.keywords;
   return (
-    <Card
-      title="Applicant tracking check"
-      description="Reads your exported file the way screening software does: just the text."
-    >
-      {!run ? (
-        <div>
-          <Button variant="secondary" onClick={() => setRun(true)}>
-            Check the {format === "pdf" ? "PDF" : "Word file"}
-          </Button>
-        </div>
-      ) : null}
-      {check.isFetching ? <p className="muted small">Reading the file…</p> : null}
-      {check.isError ? <Notice>{errorMessage(check.error)}</Notice> : null}
-      {r ? (
-        <div className="stack-sm">
-          <ul className="ats-checks">
-            {r.checks.map((c) => (
-              <li key={c.id} className={c.ok ? "ats-ok" : "ats-bad"}>
-                <span aria-hidden="true">{c.ok ? "✓" : "!"}</span> {c.label}
-                {c.detail ? <span className="muted small"> — {c.detail}</span> : null}
-              </li>
-            ))}
-          </ul>
-          {r.keywords ? (
-            <div className="stack-sm">
-              <p>
-                <strong>Keyword match: {r.keywords.score ?? 0}%</strong>{" "}
-                <span className="muted small">
-                  ({r.keywords.covered.length} of {r.keywords.total} terms from the posting)
-                </span>
-              </p>
-              {r.keywords.could_add.length ? (
-                <p className="small">
-                  <strong>In your vault but not on this page:</strong> {r.keywords.could_add.join(", ")}
-                </p>
-              ) : null}
-              {r.keywords.gaps.length ? (
-                <p className="small muted">
-                  <strong>Not in your facts</strong> (don&apos;t add unless true): {r.keywords.gaps.join(", ")}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          <button className="link-btn small" aria-expanded={showText} onClick={() => setShowText(!showText)}>
-            {showText ? "Hide" : "Show"} what the software reads
-          </button>
-          {showText ? <pre className="diff">{r.text}</pre> : null}
-          {r.flagged ? (
-            <p className="muted small">Checked with {r.flagged} flagged line(s) included; review them before sending.</p>
-          ) : null}
-        </div>
-      ) : null}
-    </Card>
-  );
-}
-
-function DocumentView({ doc }: { doc: DocDetail }) {
-  const m = useMaterialsMutations();
-  const navigate = useNavigate();
-  const [format, setFormat] = useState<"pdf" | "docx">("pdf");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const items = docItems(doc);
-  const flagged = items.filter((i) => i.status === "flagged").length;
-
-  return (
-    <div className="page page-wide">
-      <Link to="/materials" className="small">
-        ← Materials
-      </Link>
-      <header className="app-head">
-        <div className="page-head">
-          <h1>{doc.title}</h1>
-          <p className="muted">
-            {doc.method === "ai" ? `Written by ${doc.model}` : "Built straight from your vault"}: {items.length} line
-            {items.length === 1 ? "" : "s"}, each traced to your verified facts.
+    <>
+      <ul className="stack-sm">
+        {r.checks.map((c) => (
+          <li key={c.id} className={`ats-check ${c.ok ? "text-ok" : "due"}`}>
+            {c.ok ? <CheckIcon /> : <FlagIcon />}
+            <span>
+              <span className="sr-only">{c.ok ? "Passed: " : "Needs fixing: "}</span>
+              {c.label}
+              {c.detail ? <span className="muted small ats-detail">{c.detail.replace(" → ", ", ")}</span> : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {k ? (
+        <>
+          <p>
+            <strong>Keyword match: {k.score ?? 0}%</strong>{" "}
+            <span className="muted">
+              ({k.covered.length} of {k.total} terms from the posting)
+            </span>
           </p>
-        </div>
-      </header>
-      {doc.stale ? <Notice tone="info">Your vault changed after this was created. Generate a new one to include the changes.</Notice> : null}
-      {flagged ? (
-        <Notice tone="error">
-          {flagged} item{flagged === 1 ? "" : "s"} can&apos;t be traced to your verified facts. Edit, approve, or remove{" "}
-          {flagged === 1 ? "it" : "them"} before exporting.
-        </Notice>
-      ) : (
-        <Notice tone="success">Every line is linked to a verified fact or approved by you.</Notice>
-      )}
-      <div className="app-grid">
-        <Card title={doc.kind === "resume" ? "Resume" : "Cover letter"}>
-          {doc.kind === "resume" ? <ResumeBody doc={doc} /> : <LetterBody doc={doc} />}
-        </Card>
-        <div className="stack">
-          <Card title="Export" description="Simple single-column layouts that applicant tracking systems read well.">
-            <SelectField
-              label="Format"
-              value={format}
-              options={[
-                { value: "pdf", label: "PDF" },
-                { value: "docx", label: "Word (.docx)" },
-              ]}
-              onChange={(e) => setFormat(e.target.value as "pdf" | "docx")}
-            />
-            <div className="row">
-              {flagged ? (
-                <Button disabled>Download</Button>
-              ) : (
-                <a className="btn btn-primary" href={exportUrl(doc.id, format)} download>
-                  Download
-                </a>
-              )}
-              {doc.application_id ? (
-                <Button
-                  variant="secondary"
-                  disabled={Boolean(flagged)}
-                  busy={m.attach.isPending}
-                  onClick={() => m.attach.mutate({ id: doc.id, format })}
-                >
-                  Attach to tracker
-                </Button>
-              ) : null}
-            </div>
-            {m.attach.data ? (
-              <Notice tone="success">
-                Saved as {m.attach.data.filename} on the{" "}
-                <Link to={`/tracker/applications/${m.attach.data.application_id}`}>application</Link>.
-              </Notice>
-            ) : null}
-            {m.attach.error ? <Notice>{errorMessage(m.attach.error)}</Notice> : null}
-          </Card>
-          <AtsCard key={format} doc={doc} format={format} />
-          <ReviewCard doc={doc} />
-          {doc.kind === "resume" && !doc.is_master ? <DiffCard doc={doc} /> : null}
-          {doc.posting_id ? (
-            <Card title="Job">
-              <Link to={`/jobs/postings/${doc.posting_id}`}>
-                {doc.target_title}
-                {doc.target_company ? ` at ${doc.target_company}` : ""}
-              </Link>
-            </Card>
+          {k.could_add.length ? (
+            <p>
+              <strong>In your vault but not on this page:</strong> {k.could_add.join(", ")}
+            </p>
           ) : null}
-          <Card title="Delete">
-            {confirmDelete ? (
-              <div className="confirm-row">
-                <span className="small">Delete this document?</span>
-                <Button
-                  variant="danger"
-                  onClick={async () => {
-                    await m.remove.mutateAsync(doc.id);
-                    navigate("/materials");
-                  }}
-                >
-                  Delete
-                </Button>
-                <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-                  Keep
-                </Button>
-              </div>
-            ) : (
-              <Button variant="secondary" onClick={() => setConfirmDelete(true)}>
-                Delete…
-              </Button>
-            )}
-          </Card>
-        </div>
-      </div>
-    </div>
+          {k.gaps.length ? (
+            <p className="muted">
+              <strong>Not in your facts,</strong> so don&apos;t add them unless they&apos;re true: {k.gaps.join(", ")}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+      {r.flagged ? (
+        <p className="muted small">
+          Checked with {r.flagged} unbacked line{r.flagged === 1 ? "" : "s"} included.
+        </p>
+      ) : null}
+      <details>
+        <summary>What the software reads</summary>
+        <pre className="diff">{r.text}</pre>
+      </details>
+    </>
+  );
+}
+
+function Compare({ doc }: { doc: DocDetail }) {
+  const diff = useDiff(doc.id, true);
+  if (diff.isPending) return <FullPageLoader />;
+  if (diff.isError) return <Notice>{errorMessage(diff.error)}</Notice>;
+  const { added, removed, ops } = diff.data;
+  return (
+    <>
+      <p className="muted">
+        {added} line{added === 1 ? "" : "s"} added, {removed} left out.
+      </p>
+      <pre className="diff" tabIndex={0}>
+        {ops.map((o, i) => (
+          <span key={i} className={`diff-${o.op}`}>
+            {o.op === "added" ? "+ " : o.op === "removed" ? "- " : "  "}
+            {o.text}
+            {"\n"}
+          </span>
+        ))}
+      </pre>
+    </>
   );
 }

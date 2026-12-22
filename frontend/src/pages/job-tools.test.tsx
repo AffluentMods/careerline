@@ -86,7 +86,7 @@ describe("job sources", () => {
 
     // With no sources yet, the picker opens by itself, grouped by kind.
     const inbox = await screen.findByRole("region", { name: /LinkedIn, Indeed/ });
-    expect(within(screen.getByRole("region", { name: "Remote job boards" })).getByText("No key needed")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Remote job boards" })).getByText("No key")).toBeInTheDocument();
     await userEvent.click(within(inbox).getByRole("button", { name: /Job alert emails/ }));
 
     expect(screen.getByText("Create an app password.")).toBeInTheDocument();
@@ -94,7 +94,7 @@ describe("job sources", () => {
     expect(screen.getByLabelText("Port")).toHaveValue(993);
     // A provider's minimum interval limits the choices.
     const every = screen.getByLabelText("Check every");
-    expect(within(every).queryByRole("option", { name: "1 hours" })).not.toBeInTheDocument();
+    expect(within(every).queryByRole("option", { name: "1 hour" })).not.toBeInTheDocument();
 
     for (const name of ["GovernmentJobs (NEOGOV)", "Workday career sites", "Microsoft Careers", "USAJOBS"]) {
       expect(screen.getByRole("checkbox", { name })).toBeChecked();
@@ -144,16 +144,19 @@ describe("follow-ups", () => {
     });
     renderAt("/", <Route path="/" element={<FollowUpsList />} />);
 
-    expect(await screen.findByText(/No news for 16 days · Sam Ortiz/)).toBeInTheDocument();
+    expect(await screen.findByText("Quiet for 16 days")).toBeInTheDocument();
+    expect(screen.getByText("Contoso, Sam Ortiz")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Follow up" }));
+    // The plain draft is written as soon as the drawer opens.
+    expect(await screen.findByLabelText("Subject")).toHaveValue("Following up: Data Analyst application");
+    expect(calls.find((c) => c.url.endsWith("/follow-up/draft"))?.body).toMatchObject({ method: "rules" });
     // No AI configured: only the plain draft is offered.
     expect(screen.queryByRole("button", { name: "Write it with AI" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Draft a short note" }));
-
-    expect(await screen.findByLabelText("Subject")).toHaveValue("Following up: Data Analyst application");
+    // Opening the drawer or the email isn't sending: nothing is recorded yet.
+    expect(calls.some((c) => c.url.endsWith("/follow-up/sent"))).toBe(false);
     const open = screen.getByRole("link", { name: "Open in email" });
     expect(open.getAttribute("href")).toMatch(/^mailto:sam%40contoso\.example\?subject=Following%20up/);
-    await userEvent.click(screen.getByRole("button", { name: "Mark as sent" }));
+    await userEvent.click(screen.getByRole("button", { name: "I sent it" }));
     expect(calls.find((c) => c.url.endsWith("/follow-up/sent"))?.body).toMatchObject({
       subject: "Following up: Data Analyst application",
     });
@@ -265,13 +268,17 @@ describe("today", () => {
     renderAt("/", <Route path="/" element={<OverviewPage />} />);
 
     expect(await screen.findByText(/Good (morning|afternoon|evening), Jordan/)).toBeInTheDocument();
-    const setup = await screen.findByRole("region", { name: "Set up" });
-    expect(within(setup).getByText(/Set up: 2 of 4 done/)).toBeInTheDocument();
-    expect(within(setup).getByRole("link", { name: "Add sources" })).toHaveAttribute("href", "/jobs/sources");
-    const match = await screen.findByRole("link", { name: /Data Analyst/ });
-    expect(match).toHaveAttribute("href", "/jobs/postings/p1");
-    expect(match).toHaveTextContent(/Contoso/);
-    expect(match).toHaveTextContent(/Remote · \$90k/);
+    // Experience and two-step sign-in are done. Sources come first, AI can wait.
+    const first = await screen.findByRole("region", { name: "Do this first" });
+    expect(within(first).getByRole("heading", { name: "Tell CareerLine where to look" })).toBeInTheDocument();
+    expect(within(first).getByRole("link", { name: "Add a source" })).toHaveAttribute("href", "/jobs/sources");
+    const waiting = screen.getByRole("region", { name: "Also waiting" });
+    expect(within(waiting).getByText("AI is off")).toBeInTheDocument();
+    expect(within(waiting).getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/settings/ai");
+    const matches = await screen.findByRole("region", { name: "New matches" });
+    expect(await within(matches).findByRole("link", { name: "Data Analyst" })).toHaveAttribute("href", "/jobs/postings/p1");
+    expect(matches).toHaveTextContent(/Contoso/);
+    expect(matches).toHaveTextContent(/\$90K a year/);
   });
 });
 
@@ -374,12 +381,13 @@ describe("employer types and score adjustments", () => {
     await userEvent.type(multicare, " Health"); // keeps focus while typing
     expect(multicare).toHaveValue("MultiCare Health");
     await userEvent.selectOptions(screen.getByLabelText("Type of MultiCare Health"), "private");
+    await userEvent.click(screen.getByRole("button", { name: "Add an employer" }));
     await userEvent.type(screen.getByLabelText("Employer name"), "Puyallup  School District");
     await userEvent.click(screen.getByRole("button", { name: "Add employer" }));
     expect(await screen.findByDisplayValue("Puyallup School District")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Remove City of Tacoma" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Save scoring settings" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save scoring" }));
     const put = calls.find((c) => c.method === "PUT");
     expect(put?.body).toEqual({
       weights: { ...SCORING.weights, public: 15, staffing_agency: -12 },
@@ -391,7 +399,7 @@ describe("employer types and score adjustments", () => {
     expect(await screen.findByText(/Every job's score now uses these settings/)).toBeInTheDocument();
 
     await userEvent.type(screen.getByLabelText("Company name"), "Tacoma Community College");
-    await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    await userEvent.click(screen.getByRole("button", { name: "Check company" }));
     const result = await screen.findByText("Tacoma Community College", { selector: "strong" });
     expect(result.parentElement).toHaveTextContent("Tacoma Community College: Public employer, from the company name.");
   });

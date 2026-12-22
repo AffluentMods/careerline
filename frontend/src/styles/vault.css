@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Career Vault: one page of facts with an index beside it, and the import review. */
+
+.vault {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 48px;
+  align-items: start;
+}
+.vault-idx {
+  position: sticky;
+  top: 0;
+  margin-left: -12px;
+}
+.vault-main {
+  max-width: 1000px;
+}
+.vault-section {
+  margin-bottom: 38px;
+  scroll-margin-top: 14px;
+}
+.vault-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 42px;
+  padding-bottom: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.vault-section-head h2 {
+  font-size: 20px;
+}
+.vault-section > p.muted:not(.vault-none) {
+  margin-bottom: 18px;
+}
+.vault-start,
+.vault-filter,
+.draft-question {
+  margin-bottom: 22px;
+}
+.vault-start {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.draft-question .confirm-row {
+  margin-top: 8px;
+}
+.entry + .entry {
+  margin-top: 26px;
+}
+.entry h3 {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.entry .confirm-row,
+.fact .confirm-row {
+  margin: 4px 0 10px;
+}
+.entry > ul {
+  margin-top: 4px;
+}
+.fact + .fact {
+  border-top: 1px solid var(--border);
+}
+.fact-line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 46px;
+  padding: 5px 0;
+}
+.fact.is-under {
+  margin-left: 32px;
+}
+.fact-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ok);
+  flex: none;
+}
+.fact-mark.is-draft::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 1.5px dashed var(--warn);
+  border-radius: 50%;
+}
+.skill-level {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 16px;
+  align-items: baseline;
+}
+.star {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 80ch;
+  margin-top: 6px;
+}
+.star > div {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 16px;
+}
+.star dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.star dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.backed {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  color: var(--ok);
+}
+.story + .story {
+  padding-top: 22px;
+  border-top: 1px solid var(--border);
+}
+.link-picker ul {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+/* ---- Imports ------------------------------------------------------------------- */
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 44px 20px;
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius);
+  text-align: center;
+}
+.drop h3 {
+  font-size: 17px;
+}
+.drop.is-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.vault-steps {
+  margin-top: 26px;
+}
+.step-number {
+  width: 28px;
+  font: 600 22px/1.2 var(--font-display);
+  color: var(--text-muted);
+}
+.import-finish,
+.import-profile {
+  margin-bottom: 26px;
+}
+.import-review {
+  display: grid;
+  grid-template-columns: minmax(0, 0.75fr) minmax(0, 1fr);
+  gap: 44px;
+  align-items: start;
+}
+.import-review aside {
+  position: sticky;
+  top: 0;
+}
+.import-review pre {
+  max-height: 72vh;
+  overflow: auto;
+  margin: 12px 0 0;
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font: 13.5px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bulk {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 14px;
+  padding: 10px 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+@media (max-width: 1080px) {
+  .vault {
+    grid-template-columns: 170px minmax(0, 1fr);
+    gap: 32px;
+  }
+  .import-review {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .import-review aside {
+    position: static;
+  }
+  .import-review pre {
+    max-height: 260px;
+  }
+}
+@media (max-width: 860px) {
+  .vault {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vault-idx {
+    display: none;
+  }
+  .fact-line {
+    gap: 10px;
+  }
+}
+@media (max-width: 560px) {
+  .skill-level,
+  .star > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .entry:not(.story) > .row-between {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .drop {
+    padding: 28px 16px;
+  }
+}

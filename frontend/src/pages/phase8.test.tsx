@@ -6,7 +6,15 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatBytes, importSummary } from "../lib/data";
-import { days, niceTicks, percent, shortDate, type Insights } from "../lib/insights";
+import {
+  days,
+  insightSentence,
+  niceTicks,
+  percent,
+  shortDate,
+  sourceSentence,
+  type Insights,
+} from "../lib/insights";
 import { toInput } from "../lib/notify";
 import { InsightsPage } from "./insights/InsightsPage";
 import { DataPage } from "./settings/DataPage";
@@ -60,7 +68,8 @@ const STATUS = {
 
 describe("helpers", () => {
   it("formats insight numbers", () => {
-    expect(percent(null)).toBe("—");
+    expect(percent(null)).toBe("");
+    expect(days(null)).toBe("No replies yet");
     expect(percent(0.456)).toBe("46%");
     expect(days(1)).toBe("1 day");
     expect(days(3.25)).toBe("3.3 days");
@@ -90,7 +99,7 @@ describe("helpers", () => {
 
   it("summarizes imports and sizes", () => {
     expect(importSummary({ imported: { vault_entries: 3, attachments: 1, jobs: 0 }, notes: [], from_version: null })).toBe(
-      "3 vault entries, 1 files",
+      "3 vault entries, 1 file",
     );
     expect(importSummary({ imported: {}, notes: [], from_version: null })).toMatch(/nothing/);
     expect(formatBytes(512)).toBe("512 B");
@@ -150,6 +159,33 @@ const INSIGHTS: Insights = {
   quiet_days: 30,
 };
 
+describe("insight sentences", () => {
+  it("says how many got a reply and where most stop", () => {
+    expect(insightSentence(INSIGHTS)).toBe("3 of 5 applications got a reply. Most stop before the first screen.");
+    const step = INSIGHTS.funnel[0]!;
+    expect(
+      insightSentence({
+        totals: { ...INSIGHTS.totals, applied: 9, responded: 6 },
+        funnel: [
+          { ...step, count: 9 },
+          { ...step, stage: "screening", count: 6 },
+          { ...step, stage: "interviewing", count: 5 },
+        ],
+      }),
+    ).toBe("6 of 9 applications got a reply. The biggest drop is before the first screen.");
+  });
+
+  it("claims no pattern from one or two applications", () => {
+    const totals = { ...INSIGHTS.totals, applied: 1, responded: 0 };
+    expect(insightSentence({ totals, funnel: INSIGHTS.funnel })).toBe("0 of 1 application got a reply.");
+  });
+
+  it("names the source that answers most and warns about small numbers", () => {
+    expect(sourceSentence(INSIGHTS.sources)).toMatch(/^Referral answered most often: 2 of 2\. That's a small number/);
+    expect(sourceSentence([])).toBe("No source has answered yet.");
+  });
+});
+
 describe("insights page", () => {
   it("shows the summary, charts with accessible names, and a table view", async () => {
     const calls = mockApi((url) => (url.includes("/insights") ? json(INSIGHTS) : undefined));
@@ -157,12 +193,14 @@ describe("insights page", () => {
     expect(await screen.findByText("60%")).toBeInTheDocument();
     expect(screen.getByText("14 days")).toBeInTheDocument();
     expect(screen.getByText(/1 application has waited over 30 days/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Offer: 1, 50% of previous")).toBeInTheDocument();
+    expect(screen.getByLabelText("Offer: 1, 50% of the stage before")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Applications per week, last 12 weeks" })).toBeInTheDocument();
     // Untrusted source names are text, never markup.
-    expect(screen.getByText("Job board <script>")).toBeInTheDocument();
+    expect(screen.getByRole("rowheader", { name: "Job board <script>" })).toBeInTheDocument();
+    expect(screen.getByText("1 to 2 weeks")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Follow up" })).toHaveAttribute("href", "/tracker/agenda");
 
-    const funnel = screen.getByRole("region", { name: "Stage funnel" });
+    const funnel = screen.getByRole("region", { name: "Where applications stop" });
     await userEvent.click(within(funnel).getByRole("button", { name: "Show table" }));
     expect(within(funnel).getByRole("table")).toHaveTextContent("Interviewing");
 
@@ -211,7 +249,7 @@ describe("data page", () => {
     expect(calls.find((c) => c.url.endsWith("/auth/reauth"))?.body).toEqual({
       password: "correct horse battery staple",
     });
-    expect(screen.getByText(/Backups are off/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Backups" })).toHaveTextContent("Backups are off");
   });
 
   it("hides server backups from non-owners", async () => {
@@ -221,8 +259,8 @@ describe("data page", () => {
       return undefined;
     });
     wrap(<DataPage />);
-    expect(await screen.findByText("Export everything")).toBeInTheDocument();
-    expect(screen.queryByText("Server backups")).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Export" })).toBeInTheDocument();
+    expect(screen.queryByText("Backups")).not.toBeInTheDocument();
   });
 });
 
@@ -260,7 +298,7 @@ describe("notifications page", () => {
     });
     wrap(<NotificationsPage />);
     expect(await screen.findByDisplayValue("https://ntfy.sh/careerline-xyz")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save notification settings" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save notifications" }));
     const put = calls.find((c) => c.method === "PUT");
     expect(put?.body).not.toHaveProperty("ntfy_token");
     expect(put?.body).not.toHaveProperty("ntfy_url");
@@ -306,7 +344,7 @@ describe("notifications page", () => {
     await userEvent.type(screen.getByLabelText("Username"), "affluent@example.com");
     await userEvent.type(screen.getByLabelText(/^App password/), "abcd efgh ijkl mnop");
     for (const b of screen.getAllByRole("button", { name: "Send a test" })) expect(b).toBeDisabled(); // save first
-    await userEvent.click(screen.getByRole("button", { name: "Save notification settings" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save notifications" }));
     const put = calls.filter((c) => c.method === "PUT")[0];
     expect(put?.body).toMatchObject({
       email_enabled: true,
@@ -323,7 +361,7 @@ describe("notifications page", () => {
     expect(screen.getByLabelText(/^App password/)).toHaveAttribute("placeholder", "Saved. Type to replace it.");
 
     // Saving again without touching the mail server doesn't send it (or the password) again.
-    await userEvent.click(screen.getByRole("button", { name: "Save notification settings" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save notifications" }));
     const second = calls.filter((c) => c.method === "PUT")[1];
     expect(second?.body).not.toHaveProperty("smtp");
 

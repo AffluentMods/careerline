@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
-import { CloseIcon, DocIcon } from "../../components/icons";
-import { Button, FullPageLoader, Notice } from "../../components/ui";
+import { CloseIcon, DocIcon, PlusIcon } from "../../components/icons";
+import { Menu } from "../../components/Menu";
+import { PageHead, SectionMenu } from "../../components/PageHead";
+import { Button, ConfirmRow, FullPageLoader, Notice } from "../../components/ui";
 import { useAiSettings } from "../../lib/ai";
 import { errorMessage } from "../../lib/api";
 import {
@@ -13,6 +15,28 @@ import {
   type ChatAttachment,
   type ChatItem,
 } from "../../lib/assistant";
+
+/** How each kind of change is asked about, and what its button says. */
+const CHANGES: Record<string, { ask: string; yes: string }> = {
+  create_reminder: { ask: "Add this reminder?", yes: "Add reminder" },
+  move_application: { ask: "Move this application?", yes: "Move it" },
+  add_note: { ask: "Add this note?", yes: "Add note" },
+  save_job: { ask: "Save this job?", yes: "Save job" },
+  track_job: { ask: "Track this job?", yes: "Track job" },
+  update_profile: { ask: "Change your profile?", yes: "Change profile" },
+};
+const OTHER_CHANGE = { ask: "Make this change?", yes: "Confirm" };
+
+const LOOKED_AT: Record<string, string> = {
+  list_due: "what's due",
+  list_applications: "your applications",
+  get_application: "one of your applications",
+  search_jobs: "your jobs",
+  get_job: "a job posting",
+  get_vault_facts: "your vault",
+};
+
+const PROMISE = "It reads your search and suggests changes. Nothing changes until you confirm.";
 
 export function AssistantPage() {
   const { id } = useParams();
@@ -27,79 +51,91 @@ export function AssistantPage() {
   // Changes proposed through API keys need deciding even when no AI provider is set up here.
   const visible = aiOn ? list : list.filter((c) => c.source === "api");
 
+  if (!aiOn && !visible.length) return <NotSetUp />;
+
+  async function startNew() {
+    const c = await m.create.mutateAsync();
+    navigate(`/assistant/${c.id}`);
+  }
+
   return (
-    <div className="page page-wide">
-      <header className="page-head" style={{ marginBottom: 24 }}>
-        <h1>Assistant</h1>
-        <p className="muted">
-          It reads your search and suggests changes. Nothing changes until you confirm.
-        </p>
-      </header>
-      {!aiOn && visible.length === 0 ? (
-        <div className="assistant-empty-grid">
-          <div className="stack">
-            <h2 style={{ fontSize: 23 }}>Connect an AI model to start</h2>
-            <p className="muted">
-              The assistant needs an AI provider. Use your own Claude or OpenAI key, or a local model through Ollama.
-              Everything else in CareerLine works without it.
+    <div className="page">
+      <div className="split chat">
+        <aside className="split-side chat-side" aria-label="Conversations">
+          <h1>Assistant</h1>
+          {aiOn ? (
+            <Button variant="secondary" className="chat-new" busy={m.create.isPending} onClick={() => void startNew()}>
+              <PlusIcon />
+              New conversation
+            </Button>
+          ) : (
+            <p className="muted small chat-off">
+              Chatting needs an AI model. <Link to="/settings/ai">Choose one</Link>
             </p>
-            <div>
-              <Link className="btn btn-primary" to="/settings/ai">
-                Choose a model
-              </Link>
+          )}
+          <nav className="idx" aria-label="Your conversations">
+            {visible.map((c) => (
+              <NavLink key={c.id} to={`/assistant/${c.id}`}>
+                {c.title}
+              </NavLink>
+            ))}
+          </nav>
+          {visible.length ? (
+            <SectionMenu
+              label="Conversations"
+              value={id ? `/assistant/${id}` : "/assistant"}
+              tabs={[
+                { to: "/assistant", label: "Pick a conversation" },
+                ...visible.map((c) => ({ to: `/assistant/${c.id}`, label: c.title })),
+              ]}
+            />
+          ) : null}
+        </aside>
+        {id ? (
+          <Chat key={id} id={id} canChat={aiOn} />
+        ) : (
+          <div className="chat-pane">
+            <div className="chat-welcome">
+              <p className="muted">{PROMISE}</p>
+              {aiOn ? <Suggestions /> : <p>Pick a conversation to see what&apos;s waiting for you.</p>}
             </div>
           </div>
-          <div>
-            <h2>What you can ask</h2>
-            <ul className="rows-list" style={{ marginTop: 8 }}>
-              {SUGGESTIONS.map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-            </ul>
-            <p className="muted small" style={{ marginTop: 14 }}>
-              It never sends messages for you.
-            </p>
-          </div>
-        </div>
-      ) : null}
-      {!aiOn && visible.length > 0 ? (
-        <Notice tone="info">
-          The assistant needs an AI provider. <Link to="/settings/ai">Turn one on in Settings &rarr; AI</Link>.
-        </Notice>
-      ) : null}
-      {aiOn || visible.length ? (
-        <div className="chat-layout">
-          <aside className="chat-list" aria-label="Conversations">
-            {aiOn ? (
-              <Button
-                variant="secondary"
-                busy={m.create.isPending}
-                onClick={async () => {
-                  const c = await m.create.mutateAsync();
-                  navigate(`/assistant/${c.id}`);
-                }}
-              >
-                New conversation
-              </Button>
-            ) : null}
-            <ul>
-              {visible.map((c) => (
-                <li key={c.id}>
-                  <NavLink to={`/assistant/${c.id}`} className="chat-link">
-                    {c.title}
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-          </aside>
-          {id ? <Chat key={id} id={id} canChat={aiOn} /> : aiOn ? <Welcome /> : null}
-        </div>
-      ) : null}
+        )}
+      </div>
     </div>
   );
 }
 
-function Welcome() {
+function NotSetUp() {
+  return (
+    <div className="page">
+      <PageHead inBar title="Assistant" sub={PROMISE} />
+      <div className="assistant-off">
+        <section>
+          <h2>Connect an AI model to start</h2>
+          <p className="muted">
+            Use your own Claude or OpenAI key, or a local model through Ollama. Everything else in CareerLine works
+            without it.
+          </p>
+          <Link className="btn btn-primary" to="/settings/ai">
+            Choose a model
+          </Link>
+        </section>
+        <section>
+          <h2>What you can ask</h2>
+          <ul className="rows">
+            {SUGGESTIONS.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ul>
+          <p className="muted">It never sends messages for you.</p>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Suggestions() {
   const m = useAssistantMutations();
   const navigate = useNavigate();
   async function start(text: string) {
@@ -107,71 +143,96 @@ function Welcome() {
     navigate(`/assistant/${c.id}`, { state: { draft: text } });
   }
   return (
-    <section className="chat-panel chat-welcome">
-      <p className="muted">Try one of these, or start a new conversation:</p>
-      <div className="suggestions-grid">
+    <section>
+      <h2>What you can ask</h2>
+      <ul className="rows">
         {SUGGESTIONS.map((s) => (
-          <button key={s} className="suggestion" onClick={() => void start(s)}>
-            {s}
-          </button>
+          <li key={s}>
+            <button type="button" className="pick-row" disabled={m.create.isPending} onClick={() => void start(s)}>
+              {s}
+            </button>
+          </li>
         ))}
-      </div>
+      </ul>
+      <p className="muted">It never sends messages for you.</p>
+      {m.create.error ? <Notice>{errorMessage(m.create.error)}</Notice> : null}
     </section>
   );
 }
 
-function Bubble({ item }: { item: ChatItem }) {
+function Files({ names, label }: { names: string[]; label: string }) {
+  return (
+    <ul className="chat-files" aria-label={label}>
+      {names.map((name, i) => (
+        <li key={`${name}-${i}`} className="badge">
+          <DocIcon />
+          <span>{name}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Change({ item }: { item: ChatItem }) {
   const m = useAssistantMutations();
-  const [copied, setCopied] = useState(false);
-  if (item.role === "tool") {
-    return <li className="chat-tool muted small">Looked up {item.tool?.replaceAll("_", " ")}</li>;
-  }
-  if (item.role === "action") {
+  const change = CHANGES[item.tool ?? ""] ?? OTHER_CHANGE;
+  const decide = (confirm: boolean) => m.decide.mutate({ actionId: item.id, confirm });
+  const deciding = (confirm: boolean) => m.decide.isPending && m.decide.variables?.confirm === confirm;
+  if (item.status !== "pending") {
     return (
-      <li className={`chat-action chat-action-${item.status}`}>
-        <p className="small kind-tag">Proposed change</p>
+      <li className="chat-decided">
         <p>{item.text}</p>
-        {item.status === "pending" ? (
-          <div className="row">
-            <Button
-              busy={m.decide.isPending && m.decide.variables?.actionId === item.id && m.decide.variables.confirm}
-              disabled={m.decide.isPending}
-              onClick={() => m.decide.mutate({ actionId: item.id, confirm: true })}
-            >
-              Confirm
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={m.decide.isPending}
-              onClick={() => m.decide.mutate({ actionId: item.id, confirm: false })}
-            >
-              Reject
-            </Button>
-          </div>
-        ) : (
-          <p className="small muted">
-            {item.status === "confirmed" ? "Done" : item.status === "rejected" ? "Rejected" : "Couldn't be applied"}
-            {item.result ? `: ${item.result}` : ""}
-          </p>
-        )}
+        <p className="muted small">
+          {item.status === "confirmed" ? "Done" : item.status === "rejected" ? "You said no" : "Couldn't be done"}
+          {item.result ? `: ${item.result}` : ""}
+        </p>
       </li>
     );
   }
   return (
-    <li className={`chat-bubble chat-${item.role}`}>
-      {item.attachments?.length ? (
-        <ul className="chat-attachments" aria-label="Attached files">
-          {item.attachments.map((name, i) => (
-            <li key={`${name}-${i}`} className="badge">
-              <DocIcon />
-              <span>{name}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+    <li className="ask row-between">
+      <div className="grow">
+        <p className="strong">{change.ask}</p>
+        <p>{item.text}</p>
+        {m.decide.error ? <Notice>{errorMessage(m.decide.error)}</Notice> : null}
+      </div>
+      <div className="row nowrap">
+        <Button size="sm" busy={deciding(true)} disabled={m.decide.isPending} onClick={() => decide(true)}>
+          {change.yes}
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          busy={deciding(false)}
+          disabled={m.decide.isPending}
+          onClick={() => decide(false)}
+        >
+          No thanks
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function Message({ item }: { item: ChatItem }) {
+  const [copied, setCopied] = useState(false);
+  if (item.role === "tool") {
+    return (
+      <li className="muted small">
+        Looked at {LOOKED_AT[item.tool ?? ""] ?? item.tool?.replaceAll("_", " ")}.
+      </li>
+    );
+  }
+  if (item.role === "action") return <Change item={item} />;
+  const mine = item.role === "user";
+  return (
+    <li className={mine ? "chat-mine" : "chat-reply"}>
+      <span className="sr-only">{mine ? "You:" : "Assistant:"}</span>
+      {item.attachments?.length ? <Files names={item.attachments} label="Attached files" /> : null}
       {item.text ? <p className="plain-text">{item.text}</p> : null}
-      {item.role === "assistant" ? (
+      {mine ? null : (
         <button
+          type="button"
           className="link-btn small"
           onClick={() => {
             void navigator.clipboard?.writeText(item.text);
@@ -181,7 +242,7 @@ function Bubble({ item }: { item: ChatItem }) {
         >
           {copied ? "Copied" : "Copy"}
         </button>
-      ) : null}
+      )}
     </li>
   );
 }
@@ -195,6 +256,7 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const count = conv.data?.messages.length ?? 0;
@@ -261,9 +323,11 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
     }
   }
 
+  const full = attachments.length >= 5;
+  const blocked = Boolean(c.pending) || m.send.isPending;
   return (
     <section
-      className={`chat-panel${dragOver ? " is-drop-over" : ""}`}
+      className={`chat-pane${dragOver ? " is-over" : ""}`}
       aria-label={c.title}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) {
@@ -274,51 +338,57 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
       onDragLeave={() => setDragOver(false)}
       onDrop={onDrop}
     >
-      <div className="row-between">
+      <header className="row-between">
         <h2>{c.title}</h2>
-        <button
-          className="link-btn small"
-          onClick={async () => {
+        <Menu
+          label="More for this conversation"
+          items={[{ label: "Delete conversation", danger: true, onSelect: () => setDeleting(true) }]}
+        />
+      </header>
+      {deleting ? (
+        <ConfirmRow
+          action="Delete"
+          busy={m.remove.isPending}
+          onConfirm={async () => {
             await m.remove.mutateAsync(c.id);
             navigate("/assistant");
           }}
+          onCancel={() => setDeleting(false)}
         >
-          Delete conversation
-        </button>
-      </div>
-      <ol className="chat-messages" aria-live="polite">
+          Delete this conversation? Changes you confirmed stay.
+        </ConfirmRow>
+      ) : null}
+      <ol className="chat-list" aria-live="polite">
         {c.messages.map((item) => (
-          <Bubble key={item.id} item={item} />
+          <Message key={item.id} item={item} />
         ))}
         {m.send.isPending ? (
-          <li className="chat-bubble chat-assistant chat-thinking">
-            <span className="spinner" aria-hidden="true" /> Thinking...
+          <li className="row muted">
+            <span className="spinner" aria-hidden="true" /> Thinking
           </li>
         ) : null}
       </ol>
       <div ref={endRef} />
-      {uploadError ? <Notice>{uploadError}</Notice> : null}
-      {m.send.error ? <Notice>{errorMessage(m.send.error)}</Notice> : null}
-      {m.decide.error ? <Notice>{errorMessage(m.decide.error)}</Notice> : null}
       {c.source === "api" ? (
-        <p className="small muted">
+        <p className="muted chat-foot">
           These changes were proposed by an AI agent using one of your API keys. Nothing happens until you confirm a
           change. <Link to="/settings/api">Manage API keys</Link>
         </p>
       ) : canChat ? (
-        <form className="chat-composer" onSubmit={submit}>
+        <form className="chat-foot" onSubmit={submit}>
+          {uploadError ? <Notice>{uploadError}</Notice> : null}
+          {m.send.error ? <Notice>{errorMessage(m.send.error)}</Notice> : null}
           {attachments.length ? (
-            <ul className="chat-attachments" aria-label="Files ready to send">
+            <ul className="chat-files" aria-label="Files ready to send">
               {attachments.map((a, idx) => (
                 <li key={`${a.filename}-${idx}`} className="badge">
                   <DocIcon />
                   <span>
                     {a.filename}
-                    {a.truncated ? " (trimmed)" : ""}
+                    {a.truncated ? " (shortened)" : ""}
                   </span>
                   <button
                     type="button"
-                    className="chip-remove"
                     aria-label={`Remove ${a.filename}`}
                     onClick={() => setAttachments((cur) => cur.filter((_, i) => i !== idx))}
                   >
@@ -328,50 +398,46 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
               ))}
             </ul>
           ) : null}
-          <div className="chat-input">
+          <div className="composer">
             <input
               ref={fileRef}
               type="file"
-              className="sr-only"
+              hidden
               accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
               multiple
               onChange={(e) => void onPickFiles(e)}
             />
-            <Button
-              type="button"
-              variant="secondary"
-              busy={m.extract.isPending}
-              disabled={Boolean(c.pending) || m.send.isPending || attachments.length >= 5}
-              title="Attach a PDF, Word (.docx), text, or Markdown file (up to 5)"
-              onClick={() => fileRef.current?.click()}
-            >
-              <DocIcon />
-              Attach
-            </Button>
-            <label htmlFor="chat-text" className="sr-only">
-              Message
-            </label>
             <textarea
-              id="chat-text"
-              rows={2}
+              aria-label="Message"
+              rows={1}
               maxLength={32_000}
               value={text}
-              placeholder={
-                c.pending
-                  ? "Confirm or reject the proposed changes first."
-                  : "Ask about your search, or attach a resume/file..."
-              }
-              disabled={Boolean(c.pending) || m.send.isPending}
+              placeholder={c.pending ? "Answer the suggestion above first" : "Ask about your search"}
+              disabled={blocked}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={onKey}
             />
-            <Button
-              type="submit"
-              busy={m.send.isPending}
-              disabled={(!text.trim() && !attachments.length) || Boolean(c.pending) || m.extract.isPending}
-            >
-              Send
-            </Button>
+            <div className="row nowrap">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                busy={m.extract.isPending}
+                disabled={blocked || full}
+                title="PDF, Word, text or Markdown, up to 5 files"
+                onClick={() => fileRef.current?.click()}
+              >
+                Attach a file
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                busy={m.send.isPending}
+                disabled={(!text.trim() && !attachments.length) || Boolean(c.pending) || m.extract.isPending}
+              >
+                Send
+              </Button>
+            </div>
           </div>
         </form>
       ) : null}

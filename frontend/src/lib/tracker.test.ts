@@ -7,13 +7,22 @@ import {
   attachmentType,
   centsToInput,
   daysBetween,
+  formatAgo,
+  formatDate,
+  formatDay,
   formatDue,
   formatPay,
   groupByStage,
   hourlyCents,
+  isPressing,
   localToday,
+  nextStep,
+  nextStepLine,
   parseMoney,
   sortForBoard,
+  stageDates,
+  type ApplicationDetail,
+  type TimelineEvent,
 } from "./tracker";
 import { summary } from "./tracker-fixtures";
 
@@ -43,9 +52,15 @@ describe("money", () => {
 
   it("formats pay ranges", () => {
     const hourly = formatPay(summary({ pay_min_cents: 5_000, pay_max_cents: 6_500, pay_period: "hour" }));
-    expect(hourly).toMatch(/50.*65.*\/hr$/);
+    expect(hourly).toBe("$50 to $65 an hour");
     expect(formatPay(summary({}))).toBe("");
-    expect(formatPay(summary({ pay_min_cents: 12_000_000, pay_max_cents: null, pay_period: "year" }))).toMatch(/\/yr$/);
+    expect(formatPay(summary({ pay_min_cents: 12_000_000, pay_max_cents: null, pay_period: "year" }))).toBe(
+      "$120K a year",
+    );
+    expect(formatPay(summary({ pay_min_cents: 8_800_000, pay_max_cents: 10_200_000, pay_period: "year" }))).toBe(
+      "$88K to $102K a year",
+    );
+    expect(formatPay(summary({ pay_min_cents: 2_150, pay_max_cents: 2_150, pay_period: "hour" }))).toBe("$21.50 an hour");
   });
 });
 
@@ -57,10 +72,60 @@ describe("dates", () => {
   });
 
   it("describes due dates", () => {
-    expect(formatDue({ due_on: "2026-11-04", due_time: "09:30:00" }, "2026-11-04")).toBe("Today 09:30");
+    expect(formatDue({ due_on: "2026-11-04", due_time: "09:30:00" }, "2026-11-04")).toBe("Today, 9:30 AM");
     expect(formatDue({ due_on: "2026-11-05", due_time: null }, "2026-11-04")).toBe("Tomorrow");
     expect(formatDue({ due_on: "2026-11-01", due_time: null }, "2026-11-04")).toBe("3 days overdue");
-    expect(formatDue({ due_on: "2026-11-08", due_time: null }, "2026-11-04")).toBe("In 4 days");
+    expect(formatDue({ due_on: "2026-11-08", due_time: null }, "2026-11-04")).toBe("Sunday");
+  });
+
+  it("uses weekday names for the coming week and dates after that", () => {
+    expect(formatDay("2026-11-03", "2026-11-04")).toBe("Yesterday");
+    expect(formatDay("2026-11-10", "2026-11-04")).toBe("Tuesday");
+    expect(formatDay("2026-11-11", "2026-11-04")).toBe("Nov 11");
+    expect(formatDate("2027-01-05", "2026-12-20")).toBe("Jan 5");
+    expect(formatDate("2024-03-10", "2026-11-04")).toBe("Mar 10, 2024");
+  });
+
+  it("says when something happened", () => {
+    expect(formatAgo("2026-11-04T00:00:00Z", "2026-11-04")).toBe("today");
+    expect(formatAgo("2026-11-03T00:00:00Z", "2026-11-04")).toBe("yesterday");
+    expect(formatAgo("2026-10-31T00:00:00Z", "2026-11-04")).toBe("4 days ago");
+    expect(formatAgo("2026-10-01T00:00:00Z", "2026-11-04")).toBe("Oct 1");
+  });
+
+  it("words the next step, with a verb for deadlines", () => {
+    const due = (source: string, due_on: string) => ({ source, due_on, due_time: null, title: "Send a thank-you note" });
+    const today = "2026-11-04";
+    expect(nextStep(due("reminder", today))).toBe("Send a thank-you note");
+    expect(nextStep(due("application_deadline", today))).toBe("Apply");
+    expect(nextStep(due("offer_deadline", today))).toBe("Decide on the offer");
+    expect(nextStepLine(due("reminder", "2026-11-05"), today)).toBe("Send a thank-you note, tomorrow");
+    expect(nextStepLine(due("application_deadline", "2026-11-20"), today)).toBe("Apply by Nov 20");
+    expect(nextStepLine(due("application_deadline", today), today)).toBe("Apply today");
+    expect(nextStepLine(due("offer_deadline", "2026-11-08"), today)).toBe("Decide by Sunday");
+    expect(nextStepLine(due("offer_deadline", "2026-11-01"), today)).toBe("Decide: 3 days overdue");
+  });
+
+  it("dates each stage from the timeline, and trusts the applied date you typed", () => {
+    const move = (to: string, occurred_at: string) =>
+      ({ kind: "stage_change", occurred_at, data: { to } }) as unknown as TimelineEvent;
+    const detail = {
+      application: { applied_on: "2026-10-02" },
+      events: [
+        move("screening", "2026-10-12T00:00:00Z"),
+        move("applied", "2026-10-05T00:00:00Z"),
+        { kind: "note", occurred_at: "2026-10-20T00:00:00Z", data: {} } as unknown as TimelineEvent,
+      ],
+    } as unknown as ApplicationDetail;
+    expect(stageDates(detail)).toEqual({ applied: "2026-10-02", screening: "2026-10-12" });
+  });
+
+  it("marks what's due now, and offers to answer this week", () => {
+    const today = "2026-11-04";
+    expect(isPressing({ source: "reminder", due_on: today }, today)).toBe(true);
+    expect(isPressing({ source: "reminder", due_on: "2026-11-05" }, today)).toBe(false);
+    expect(isPressing({ source: "offer_deadline", due_on: "2026-11-08" }, today)).toBe(true);
+    expect(isPressing({ source: "offer_deadline", due_on: "2026-11-30" }, today)).toBe(false);
   });
 
   it("groups the agenda", () => {

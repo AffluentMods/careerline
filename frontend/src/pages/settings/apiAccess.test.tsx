@@ -4,7 +4,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectionSnippets, mcpUrl, parseExpiry, type ApiKey } from "../../lib/apiAccess";
+import { accessLevel, connectionSnippets, describeScopes, mcpUrl, parseExpiry, type ApiKey } from "../../lib/apiAccess";
 import { ApiAccessPage } from "./ApiAccessPage";
 
 afterEach(() => vi.restoreAllMocks());
@@ -79,6 +79,16 @@ describe("API access helpers", () => {
     expect(parseExpiry("never")).toBeNull();
     expect(parseExpiry("30")).toBe(30);
   });
+
+  it("names a level only when the scopes match it exactly", () => {
+    expect(accessLevel(["read"])).toBe("read");
+    expect(accessLevel(["propose", "read", "draft"])).toBe("suggest");
+    expect(accessLevel(["read", "full"])).toBe("full");
+    expect(accessLevel(["read", "propose"])).toBeNull();
+    expect(accessLevel([])).toBeNull();
+    expect(describeScopes(["full"])).toBe("Full access");
+    expect(describeScopes(["read", "propose"])).toBe("Can read, propose changes");
+  });
 });
 
 describe("API access page", () => {
@@ -99,7 +109,8 @@ describe("API access page", () => {
     expect(within(list).getByText(/Can read, propose changes/)).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "2 proposed changes waiting for you" })).toHaveAttribute("href", "/assistant/c9");
 
-    await userEvent.click(within(list).getByRole("button", { name: "Revoke Claude" }));
+    await userEvent.click(within(list).getByRole("button", { name: "Change or revoke Claude" }));
+    await userEvent.click(within(list).getByRole("menuitem", { name: "Revoke" }));
     await userEvent.click(within(list).getByRole("button", { name: "Revoke" }));
     expect(await screen.findByText("No keys yet.")).toBeInTheDocument();
     expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/api-tokens/k1"))).toBe(true);
@@ -122,8 +133,7 @@ describe("API access page", () => {
     renderPage();
 
     await userEvent.type(await screen.findByLabelText("Name"), "Laptop");
-    await userEvent.click(screen.getByRole("checkbox", { name: /Add drafts/ }));
-    await userEvent.click(screen.getByRole("checkbox", { name: /Propose changes/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /Read only/ }));
     await userEvent.selectOptions(screen.getByLabelText("Expires after"), "never");
     await userEvent.click(screen.getByRole("button", { name: "Create key" }));
 
@@ -164,13 +174,13 @@ describe("API access page", () => {
     renderPage();
 
     const list = await screen.findByRole("list", { name: "API keys" });
-    await userEvent.click(within(list).getByRole("button", { name: "Change access for Claude" }));
+    await userEvent.click(within(list).getByRole("button", { name: "Change or revoke Claude" }));
+    await userEvent.click(within(list).getByRole("menuitem", { name: "Change access" }));
     const form = within(list).getByRole("form", { name: "Access for Claude" });
-    await userEvent.click(within(form).getByRole("checkbox", { name: /Full access/ }));
-    // Full access includes the rest, shown as included and locked.
-    expect(within(form).getByRole("checkbox", { name: /Add drafts/ })).toBeChecked();
-    expect(within(form).getByRole("checkbox", { name: /Add drafts/ })).toBeDisabled();
-    expect(within(form).getByText(/nothing waits for your Confirm/)).toBeInTheDocument();
+    expect(within(form).getByRole("radio", { name: /Suggest changes/ })).toBeChecked();
+    expect(within(form).queryByText(/nothing waits for your OK/)).not.toBeInTheDocument();
+    await userEvent.click(within(form).getByRole("radio", { name: /Full access/ }));
+    expect(within(form).getByText(/nothing waits for your OK/)).toHaveTextContent("backups are the way back");
     await userEvent.click(within(form).getByRole("button", { name: "Save access" }));
 
     const password = await within(list).findByLabelText("Password");
@@ -178,19 +188,43 @@ describe("API access page", () => {
     await userEvent.type(password, "correct horse battery staple{Enter}");
 
     expect(await within(list).findByText("Full access", { selector: ".badge" })).toBeInTheDocument();
-    expect(within(list).getByText(/^Full access ·/)).toBeInTheDocument();
     const patches = calls.filter((c) => c.method === "PATCH");
     expect(patches.at(-1)?.body).toEqual({ scopes: ["full"] });
     expect(within(list).queryByRole("form", { name: "Access for Claude" })).not.toBeInTheDocument();
   });
 
-  it("can't create a key with nothing allowed", async () => {
-    mockApi((url, method) => (url.endsWith("/api-tokens") && method === "GET" ? json([]) : undefined));
+  it("creates each level with exactly its own scopes, and suggests by default", async () => {
+    const calls = mockApi((url, method) => {
+      if (url.endsWith("/api-tokens") && method === "GET") return json([]);
+      if (url.endsWith("/api-tokens") && method === "POST") return json({ ...KEY, token: SECRET }, 201);
+      return undefined;
+    });
     renderPage();
-    await userEvent.type(await screen.findByLabelText("Name"), "x");
-    for (const name of [/^Read/, /Add drafts/, /Propose changes/]) {
-      await userEvent.click(screen.getByRole("checkbox", { name }));
+    for (const level of [null, /Read only/, /Suggest changes/, /Full access/]) {
+      await userEvent.type(await screen.findByLabelText("Name"), "x");
+      if (level) await userEvent.click(screen.getByRole("radio", { name: level }));
+      await userEvent.click(screen.getByRole("button", { name: "Create key" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Done" }));
     }
-    expect(screen.getByRole("button", { name: "Create key" })).toBeDisabled();
+    const sent = calls.filter((c) => c.method === "POST").map((c) => (c.body as { scopes: string[] }).scopes);
+    expect(sent).toEqual([["read", "draft", "propose"], ["read"], ["read", "draft", "propose"], ["full"]]);
+  });
+
+  it("keeps a key's own mix of access until a level is picked", async () => {
+    const calls = mockApi((url, method, body) => {
+      if (url.endsWith("/api-tokens") && method === "GET") return json([KEY]);
+      if (url.endsWith("/api-tokens/k1") && method === "PATCH") return json({ ...KEY, ...(body as object) });
+      return undefined;
+    });
+    renderPage();
+    const list = await screen.findByRole("list", { name: "API keys" });
+    await userEvent.click(within(list).getByRole("button", { name: "Change or revoke Claude" }));
+    await userEvent.click(within(list).getByRole("menuitem", { name: "Change access" }));
+    const form = within(list).getByRole("form", { name: "Access for Claude" });
+    expect(within(form).getByRole("radio", { name: /As it is now/ })).toBeChecked();
+    expect(within(form).getByRole("button", { name: "Save access" })).toBeDisabled();
+    await userEvent.click(within(form).getByRole("radio", { name: /Read only/ }));
+    await userEvent.click(within(form).getByRole("button", { name: "Save access" }));
+    expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ scopes: ["read"] });
   });
 });

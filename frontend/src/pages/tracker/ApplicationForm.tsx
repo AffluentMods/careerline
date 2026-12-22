@@ -89,7 +89,7 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
   }
 
   return (
-    <form className="entry-form" onSubmit={submit}>
+    <form className="stack" onSubmit={submit}>
       <div className="form-grid">
         <Field label="Job title" required maxLength={200} value={v.title} onChange={(e) => set("title")(e.target.value)} />
         <Field label="Company (optional)" maxLength={200} value={v.company} onChange={(e) => set("company")(e.target.value)} />
@@ -178,7 +178,7 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
         </div>
       </div>
       {error ? <Notice>{error}</Notice> : null}
-      <div className="row">
+      <div className="row drawer-foot">
         <Button type="submit" busy={busy}>
           {submitLabel}
         </Button>

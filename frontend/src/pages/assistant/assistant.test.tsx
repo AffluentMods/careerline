@@ -56,7 +56,7 @@ describe("assistant page", () => {
   it("asks for a provider when AI is off", async () => {
     mockApi(() => undefined, "none");
     renderAt("/assistant");
-    expect(await screen.findByText(/needs an AI provider/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Connect an AI model to start" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New conversation" })).not.toBeInTheDocument();
   });
 
@@ -82,14 +82,51 @@ describe("assistant page", () => {
     renderAt("/assistant/c1");
 
     const card = (await screen.findByText(/Create a reminder/)).closest("li")!;
-    expect(screen.getByText("Looked up list applications")).toBeInTheDocument();
+    expect(screen.getByText("Looked at your applications.")).toBeInTheDocument();
     // Sending is blocked until the proposal is decided.
     expect(screen.getByLabelText("Message")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Answer the suggestion above first")).toBeInTheDocument();
 
-    await userEvent.click(within(card).getByRole("button", { name: "Confirm" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Add reminder" }));
     expect(await screen.findByText("Done: Reminder added.")).toBeInTheDocument();
     expect(calls.find((c) => c.url.endsWith("/assistant/actions/a1"))?.body).toEqual({ confirm: true });
     expect(screen.getByLabelText("Message")).toBeEnabled();
+  });
+
+  it("says no to a proposed change without doing it", async () => {
+    let detail = conversation({
+      pending: 1,
+      messages: [{ id: "a1", role: "action", text: "Something new", status: "pending", tool: "a_newer_tool" }],
+    });
+    const calls = mockApi((url, init) => {
+      if (url.endsWith("/assistant/conversations/c1")) return json(detail);
+      if (url.endsWith("/assistant/actions/a1") && init?.method === "POST") {
+        detail = conversation({ messages: detail.messages.map((m) => ({ ...m, status: "rejected" as const })) });
+        return json(detail);
+      }
+      return undefined;
+    });
+    renderAt("/assistant/c1");
+    // A kind of change this screen doesn't know yet still gets a clear button.
+    expect(await screen.findByRole("button", { name: "Confirm" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "No thanks" }));
+    expect(await screen.findByText("You said no")).toBeInTheDocument();
+    expect(calls.find((c) => c.url.endsWith("/assistant/actions/a1"))?.body).toEqual({ confirm: false });
+  });
+
+  it("deletes a conversation only after confirming", async () => {
+    const calls = mockApi((url, init) => {
+      if (url.endsWith("/assistant/conversations/c1") && init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (url.endsWith("/assistant/conversations/c1")) return json(conversation());
+      return undefined;
+    });
+    renderAt("/assistant/c1");
+    await userEvent.click(await screen.findByRole("button", { name: "More for this conversation" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete conversation" }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("What you can ask")).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
   });
 
   it("sends a message with today's date and shows the reply", async () => {
@@ -132,14 +169,14 @@ describe("assistant page", () => {
     renderAt("/assistant/k1");
 
     expect(await screen.findByText(/Add a reminder/)).toBeInTheDocument();
-    expect(screen.getByText(/needs an AI provider/)).toBeInTheDocument();
+    expect(screen.getByText(/Chatting needs an AI model/)).toBeInTheDocument();
     // Only the API conversation is listed, there's nothing to type into, and no new chats.
-    const list = screen.getByRole("complementary", { name: "Conversations" });
+    const list = screen.getByRole("navigation", { name: "Your conversations" });
     expect(within(list).getAllByRole("link").map((l) => l.textContent)).toEqual(["Proposed by API key “Claude”"]);
     expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New conversation" })).not.toBeInTheDocument();
     expect(screen.getByText(/proposed by an AI agent using one of your API keys/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Add reminder" })).toBeEnabled();
   });
 
   it("keeps the draft when sending fails", async () => {
@@ -159,7 +196,7 @@ describe("assistant page", () => {
 
 describe("AI and materials helpers", () => {
   it("formats costs in micros", () => {
-    expect(formatMicros(null)).toBe("—");
+    expect(formatMicros(null)).toBe("Unknown");
     expect(formatMicros(0)).toBe("$0");
     expect(formatMicros(4_000)).toBe("< $0.01");
     expect(formatMicros(1_250_000)).toBe("$1.25");

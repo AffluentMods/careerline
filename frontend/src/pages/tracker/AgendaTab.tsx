@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { CheckIcon, FlagIcon, PlusIcon } from "../../components/icons";
-import { Button, Field, FullPageLoader, Notice, SelectField, SlideDrawer } from "../../components/ui";
+import { ChevronDownIcon, FlagIcon } from "../../components/icons";
+import { Menu } from "../../components/Menu";
+import { FullPageLoader, Notice, TaskCheck } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   addDays,
   agendaGroup,
+  dueInWords,
+  formatDay,
+  isPressing,
   formatDue,
   localToday,
   useAgenda,
-  useApplications,
   useTrackerMutations,
   type AgendaGroup,
   type AgendaItem,
-  type ReminderKind,
 } from "../../lib/tracker";
-import { REMINDER_KINDS } from "./ApplicationPage";
 import { FollowUpsList } from "./FollowUps";
 
 const GROUP_LABEL: Record<AgendaGroup, string> = {
@@ -32,62 +32,37 @@ export function groupAgenda(items: AgendaItem[], today: string): [AgendaGroup, A
   return (Object.keys(groups) as AgendaGroup[]).filter((g) => groups[g].length).map((g) => [g, groups[g]]);
 }
 
+/** What to do, in words. Deadlines arrive with a label in front of the job's title. */
+export function agendaTitle(item: AgendaItem): string {
+  if (item.source === "application_deadline") return `Apply for ${item.application_title}`;
+  if (item.source === "offer_deadline") return `Decide on the ${item.application_title} offer`;
+  return item.title;
+}
+
+/** "Due today", "Apply by Dec 29", "Sunday". */
+export function agendaDue(item: AgendaItem, today: string): string {
+  if (item.due_on === today && !item.due_time) return "Due today";
+  if (item.source === "application_deadline" && item.due_on > today) return `Apply by ${dueInWords(item, today)}`;
+  return formatDue(item, today);
+}
+
 export function AgendaTab() {
   const today = localToday();
   const agenda = useAgenda(today, 60);
-  const apps = useApplications();
-  const m = useTrackerMutations();
-  const [adding, setAdding] = useState(false);
-  const [title, setTitle] = useState("");
-  const [kind, setKind] = useState<ReminderKind>("task");
-  const [due, setDue] = useState(today);
-  const [time, setTime] = useState("");
-  const [appId, setAppId] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    try {
-      await m.addReminder.mutateAsync({
-        title: title.trim(),
-        kind,
-        due_on: due,
-        due_time: time || null,
-        application_id: appId || null,
-      });
-      setTitle("");
-      setTime("");
-      setAdding(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
   if (agenda.isPending) return <FullPageLoader />;
   if (agenda.isError) return <Notice>{errorMessage(agenda.error)}</Notice>;
   const groups = groupAgenda(agenda.data, today);
 
   return (
-    <section className="today-grid" aria-label="Agenda">
-      <div className="today-main">
-        <div className="row-between">
-          <div />
-          <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
-            <PlusIcon />
-            Add reminder
-          </Button>
-        </div>
-
+    <div className="with-side agenda">
+      <div className="stack-lg">
         {groups.length === 0 ? (
-          <div className="empty">
-            <p>Nothing due in the next 60 days. Reminders and deadlines you add show up here.</p>
-          </div>
+          <p className="muted">Nothing due in the next 60 days. Reminders and deadlines you add show up here.</p>
         ) : (
           groups.map(([group, items]) => (
-            <section key={group} className="today-section" aria-label={GROUP_LABEL[group]}>
+            <section key={group} aria-label={GROUP_LABEL[group]}>
               <h2>{GROUP_LABEL[group]}</h2>
-              <ul className="rows-list" style={{ marginTop: 6 }}>
+              <ul className="rows">
                 {items.map((item) => (
                   <AgendaRow key={`${item.source}-${item.id}`} item={item} today={today} />
                 ))}
@@ -96,129 +71,68 @@ export function AgendaTab() {
           ))
         )}
       </div>
-
-      <aside className="today-rail" aria-label="Follow up">
-        <div className="panel-box stack-sm">
-          <h2>Gone quiet</h2>
-          <p className="muted small">No news in 10 days or more. We draft the note, you send it.</p>
-          <FollowUpsList />
-        </div>
+      <aside className="panel" aria-label="Gone quiet">
+        <h2>Gone quiet</h2>
+        <p className="muted small">No news in 10 days or more. We draft the note, you send it.</p>
+        <FollowUpsList />
       </aside>
-
-      <SlideDrawer open={adding} title="Add reminder" onClose={() => setAdding(false)}>
-        <form className="stack" onSubmit={submit}>
-          <Field
-            label="What to do"
-            required
-            maxLength={200}
-            placeholder="Follow up with recruiter"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-          <div className="form-grid">
-            <SelectField
-              label="Type"
-              value={kind}
-              options={REMINDER_KINDS}
-              onChange={(e) => setKind(e.target.value as ReminderKind)}
-            />
-            <Field label="Due date" type="date" required value={due} onChange={(e) => setDue(e.target.value)} />
-            <Field label="Time (optional)" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
-            <SelectField
-              label="Application (optional)"
-              value={appId}
-              placeholder="None"
-              options={(apps.data ?? []).map((a) => ({
-                value: a.id,
-                label: a.company ? `${a.title} (${a.company})` : a.title,
-              }))}
-              onChange={(e) => setAppId(e.target.value)}
-            />
-          </div>
-          {error ? <Notice>{error}</Notice> : null}
-          <div className="row">
-            <Button type="submit" busy={m.addReminder.isPending}>
-              Add reminder
-            </Button>
-            <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
-      </SlideDrawer>
-    </section>
+    </div>
   );
 }
 
+/** One dated thing to do. `compact` leaves out the buttons, for Today. */
 export function AgendaRow({ item, today, compact }: { item: AgendaItem; today: string; compact?: boolean }) {
   const m = useTrackerMutations();
   const reminder = item.source === "reminder";
-  const overdue = item.due_on <= today;
+  const pressing = isPressing(item, today);
+  const from = item.due_on < today ? today : item.due_on;
+  const later = [1, 3, 7].map((n) => addDays(from, n));
+  const title = agendaTitle(item);
+  // A deadline's title already names the job.
+  const place =
+    [reminder || item.source === "referral_follow_up" ? item.application_title : "", item.company].filter(Boolean).join(", ") ||
+    item.contact_name;
+
   return (
-    <li className="today-week-row">
+    <li>
       {reminder ? (
-        <button
-          type="button"
-          className="check-circle"
-          aria-label={`Mark "${item.title}" done`}
-          onClick={() => m.updateReminder.mutate({ id: item.id, body: { done: true } })}
-        >
-          <CheckIcon />
-        </button>
+        <TaskCheck title={item.title} onDone={() => m.updateReminder.mutate({ id: item.id, body: { done: true } })} />
       ) : (
-        <span className="today-flag" aria-hidden="true">
+        <span className="flag-mark">
           <FlagIcon />
         </span>
       )}
-      <div className="today-week-text">
-        <div className="row-title">{item.title}</div>
-        <div className="muted small">
-          {item.application_id && item.application_title ? (
-            <Link to={`/tracker/applications/${item.application_id}`}>
-              {item.application_title}
-              {item.company ? `, ${item.company}` : ""}
-            </Link>
-          ) : (
-            item.company || ""
-          )}
-        </div>
-      </div>
-      <span className={`small${overdue ? " text-danger" : " muted"}`} style={{ whiteSpace: "nowrap" }}>
-        {formatDue(item, today)}
-      </span>
-      {!compact ? (
-        reminder ? (
-          <div className="row" style={{ gap: 4 }}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() =>
-                m.updateReminder.mutate({
-                  id: item.id,
-                  body: { due_on: addDays(item.due_on < today ? today : item.due_on, 1) },
-                })
-              }
-            >
-              +1 day
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                m.updateReminder.mutate({
-                  id: item.id,
-                  body: { due_on: addDays(item.due_on < today ? today : item.due_on, 7) },
-                })
-              }
-            >
-              +1 week
-            </Button>
-          </div>
-        ) : item.application_id ? (
-          <Link className="btn btn-secondary btn-sm" to={`/tracker/applications/${item.application_id}`}>
-            Open
+      <div className="grow">
+        {item.application_id ? (
+          <Link to={`/tracker/applications/${item.application_id}`} className="row-title">
+            {title}
           </Link>
-        ) : null
+        ) : (
+          <span className="row-title">{title}</span>
+        )}
+        {place ? <div className="muted small">{place}</div> : null}
+      </div>
+      <span className={`agenda-due ${pressing ? "due" : "muted"}`}>{agendaDue(item, today)}</span>
+      {compact ? null : reminder ? (
+        <Menu
+          label={`Move to another day: ${item.title}`}
+          className="btn btn-secondary btn-sm"
+          items={later.map((day) => ({
+            label: formatDay(day, today),
+            onSelect: () => m.updateReminder.mutate({ id: item.id, body: { due_on: day } }),
+          }))}
+        >
+          Move to
+          <ChevronDownIcon />
+        </Menu>
+      ) : item.application_id ? (
+        <Link
+          className="btn btn-secondary btn-sm"
+          to={`/tracker/applications/${item.application_id}`}
+          aria-label={`Open ${item.application_title}`}
+        >
+          Open
+        </Link>
       ) : null}
     </li>
   );

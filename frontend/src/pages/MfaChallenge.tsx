@@ -20,12 +20,12 @@ export function MfaChallengePage() {
   if (status.data?.session === "active") return <Navigate to="/" replace />;
   if (status.data?.session !== "mfa_pending") return <Navigate to="/login" replace />;
 
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function verify(entered: string) {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api("/auth/mfa/verify", { method: "POST", body: { code } });
+      await api("/auth/mfa/verify", { method: "POST", body: { code: entered } });
       await refresh();
       navigate("/", { replace: true });
     } catch (err) {
@@ -40,13 +40,18 @@ export function MfaChallengePage() {
     }
   }
 
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (code.length >= 6) void verify(code);
+  }
+
   return (
     <AuthLayout
-      title="Two-step verification"
+      title={useRecovery ? "Use a recovery code" : "Enter your code"}
       subtitle={
         useRecovery
-          ? "Enter one of the recovery codes you saved when you turned on two-factor authentication."
-          : "Enter the 6-digit code from your authenticator app."
+          ? "One of the codes you saved when you turned on two-step sign-in. Each works once."
+          : "The 6 digits from your authenticator app."
       }
       footer={
         <div className="row-between">
@@ -59,10 +64,10 @@ export function MfaChallengePage() {
               setError(null);
             }}
           >
-            {useRecovery ? "Use authenticator code" : "Use a recovery code"}
+            {useRecovery ? "Use your authenticator app" : "Use a recovery code"}
           </button>
           <button type="button" className="link-btn" onClick={() => void signOut()}>
-            Cancel
+            Cancel sign-in
           </button>
         </div>
       }
@@ -70,22 +75,27 @@ export function MfaChallengePage() {
       <form className="stack" onSubmit={onSubmit} noValidate>
         {error ? <Notice>{error}</Notice> : null}
         {useRecovery ? (
-          <Field
-            key="recovery"
-            label="Recovery code"
-            name="code"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="xxxx-xxxx-xxxx"
-            required
-            autoFocus
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-          />
+          <>
+            <Field
+              key="recovery"
+              label="Recovery code"
+              name="code"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="xxxx-xxxx-xxxx"
+              required
+              autoFocus
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+            />
+            <Button type="submit" busy={busy} className="btn-block" disabled={code.length < 6}>
+              Sign in
+            </Button>
+          </>
         ) : (
           <Field
             key="totp"
-            label="Authentication code"
+            label="Code"
             name="code"
             inputMode="numeric"
             autoComplete="one-time-code"
@@ -94,13 +104,16 @@ export function MfaChallengePage() {
             className="code-input"
             required
             autoFocus
+            readOnly={busy}
+            hint={<span role="status">{busy ? "Checking the code" : "Signs you in as soon as all 6 are in."}</span>}
             value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+            onChange={(e) => {
+              const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+              setCode(digits);
+              if (digits.length === 6) void verify(digits);
+            }}
           />
         )}
-        <Button type="submit" busy={busy} className="btn-block" disabled={code.length < 6}>
-          Verify
-        </Button>
       </form>
     </AuthLayout>
   );

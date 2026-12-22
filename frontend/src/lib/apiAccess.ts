@@ -29,36 +29,51 @@ export interface NewKeyInput {
   expires_in_days: 7 | 30 | 90 | 365 | null;
 }
 
-export const SCOPE_INFO: { scope: Scope; label: string; hint: string }[] = [
+const SCOPE_NAME: Record<Exclude<Scope, "full">, string> = {
+  read: "read",
+  draft: "add drafts",
+  propose: "propose changes",
+};
+
+export type AccessLevel = "read" | "suggest" | "full";
+
+/** The three choices offered for a key, and exactly which scopes each one stands for. */
+export const ACCESS_LEVELS: { level: AccessLevel; scopes: Scope[]; label: string; hint: string }[] = [
   {
-    scope: "read",
-    label: "Read",
-    hint: "Your vault, jobs, applications, and agenda. Never contact details.",
+    level: "read",
+    scopes: ["read"],
+    label: "Read only",
+    hint: "Your vault, jobs, applications and agenda. Never contact details.",
   },
   {
-    scope: "draft",
-    label: "Add drafts",
-    hint: "Add career facts and stories as unverified drafts, and add jobs by link or text.",
+    level: "suggest",
+    scopes: ["read", "draft", "propose"],
+    label: "Suggest changes",
+    hint: "Adds facts and stories as drafts, adds jobs, and proposes other changes. You confirm each one.",
   },
   {
-    scope: "propose",
-    label: "Propose changes",
-    hint: "Reminders, stage moves, notes, tracking jobs, profile edits. Each waits for your Confirm.",
-  },
-  {
-    scope: "full",
+    level: "full",
+    scopes: ["full"],
     label: "Full access",
-    hint:
-      "Everything above and more, with no confirmations: facts it adds count as verified, and it can edit or " +
-      "delete anything, manage job sources, write materials, and change AI and notification settings.",
+    hint: "Edits and deletes with no confirmation, and its facts count as verified. Can also change job sources, AI and notification settings.",
   },
 ];
 
-/** "Full access", or the list of what a narrower key may do. */
+/** The level a key is on, or null for a mix made another way. */
+export function accessLevel(scopes: Scope[]): AccessLevel | null {
+  if (scopes.includes("full")) return "full";
+  const has = [...new Set(scopes)].sort().join();
+  return ACCESS_LEVELS.find((l) => [...l.scopes].sort().join() === has)?.level ?? null;
+}
+
+/** The level's name, or for another mix the list of what it may do. */
 export function describeScopes(scopes: Scope[]): string {
-  if (scopes.includes("full")) return "Full access";
-  const labels = SCOPE_INFO.filter((s) => scopes.includes(s.scope)).map((s) => s.label.toLowerCase());
-  return `Can ${labels.join(", ")}`;
+  const level = accessLevel(scopes);
+  if (level) return ACCESS_LEVELS.find((l) => l.level === level)!.label;
+  const names = (Object.keys(SCOPE_NAME) as (keyof typeof SCOPE_NAME)[])
+    .filter((s) => scopes.includes(s))
+    .map((s) => SCOPE_NAME[s]);
+  return `Can ${names.join(", ")}`;
 }
 
 export const EXPIRY_OPTIONS: { value: string; label: string }[] = [

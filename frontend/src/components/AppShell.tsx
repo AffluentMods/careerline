@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import type { User } from "../lib/api";
 import { useAuthStatus, useSignOut } from "../lib/auth";
 import { usePostings } from "../lib/discovery";
+import { greeting } from "../lib/greeting";
 import { useTheme, type ThemeChoice } from "../lib/theme";
 import { localToday, useTrackerSummary } from "../lib/tracker";
 import { useSummary } from "../lib/vault";
@@ -97,7 +98,6 @@ export function AppShell({ user }: { user: User }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const moreOpen = moreOn === location.pathname;
   const setMoreOpen = (next: boolean) => setMoreOn(next ? location.pathname : null);
-  const accountRef = useRef<HTMLDivElement>(null);
 
   const [theme, setTheme] = useTheme();
   const signOut = useSignOut();
@@ -132,9 +132,7 @@ export function AppShell({ user }: { user: User }) {
   useEffect(() => {
     if (!accountOpen) return;
     function onDown(e: MouseEvent) {
-      if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
-        setAccountOpen(false);
-      }
+      if (!(e.target instanceof Element && e.target.closest("[data-account]"))) setAccountOpen(false);
     }
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
@@ -144,7 +142,7 @@ export function AppShell({ user }: { user: User }) {
   const moreActive = MORE_ITEMS.some((item) => location.pathname.startsWith(item.to));
 
   const accountMenu = accountOpen ? (
-    <div className="account-menu" role="dialog" aria-label="Account and appearance">
+    <div className="account-menu" data-account role="dialog" aria-label="Account and appearance">
       <div className="account-menu-head">
         <strong>{user.display_name}</strong>
         <span className="muted small">{user.email}</span>
@@ -193,7 +191,10 @@ export function AppShell({ user }: { user: User }) {
 
       <header className="phone-bar">
         <div className="phone-bar-left">
-          <span className="phone-bar-title">{pageTitle(location.pathname)}</span>
+          {/* The page's own h1 carries the title for screen readers. */}
+          <span className="phone-bar-title" aria-hidden="true">
+            {location.pathname === "/" ? greeting(user.display_name) : pageTitle(location.pathname)}
+          </span>
           {demo ? (
             <span className="demo-pill-light" role="note" title="Demo mode: everything here is made up">
               Demo
@@ -213,6 +214,7 @@ export function AppShell({ user }: { user: User }) {
           <button
             type="button"
             className="avatar-btn"
+            data-account
             aria-label="Account menu"
             aria-expanded={accountOpen}
             onClick={() => setAccountOpen((v) => !v)}
@@ -267,7 +269,7 @@ export function AppShell({ user }: { user: User }) {
           ))}
         </nav>
 
-        <div className="sidebar-foot" ref={accountRef}>
+        <div className="sidebar-foot">
           <ul className="nav-list">
             <li>
               <NavLink to="/guide" className="nav-link">
@@ -285,10 +287,10 @@ export function AppShell({ user }: { user: User }) {
           </ul>
 
           <div className="account-anchor">
-            {accountMenu}
             <button
               type="button"
               className="account-trigger"
+              data-account
               aria-expanded={accountOpen}
               aria-haspopup="dialog"
               onClick={() => setAccountOpen((v) => !v)}
@@ -302,6 +304,8 @@ export function AppShell({ user }: { user: User }) {
           </div>
         </div>
       </aside>
+
+      {accountMenu}
 
       <main id="main" className="main" tabIndex={-1}>
         <Outlet />

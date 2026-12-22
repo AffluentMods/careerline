@@ -58,12 +58,12 @@ export const FEATURE_LABEL: Record<string, string> = {
   resume: "Tailored resumes",
   cover_letter: "Cover letters",
   questions: "Interview questions",
-  mock_interview: "Mock interviews",
+  mock_interview: "Practice interviews",
   assistant: "Assistant",
 };
 
 export function formatMicros(micros: number | null): string {
-  if (micros === null) return "—";
+  if (micros === null) return "Unknown";
   const dollars = micros / 1_000_000;
   if (dollars === 0) return "$0";
   return dollars < 0.01 ? "< $0.01" : `$${dollars.toFixed(2)}`;

@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
-import { Button, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
+import { CheckIcon, CloseIcon } from "../../components/icons";
+import { Button, Field, FullPageLoader, Notice, SelectField, SettingRow, Switch } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import { CLEARANCE_LABEL, SHIFT_OPTIONS, splitList, useDiscoveryMutations, useFilters, type Filters } from "../../lib/discovery";
 import { centsToInput, parseMoney } from "../../lib/tracker";
+import { SetupHead } from "./SetupHead";
 
 export function FiltersTab() {
   const filters = useFilters();
   if (filters.isPending) return <FullPageLoader />;
-  if (filters.isError) return <Notice>{errorMessage(filters.error)}</Notice>;
+  if (filters.isError) {
+    return (
+      <div className="page">
+        <SetupHead />
+        <Notice>{errorMessage(filters.error)}</Notice>
+      </div>
+    );
+  }
   return <FiltersForm initial={filters.data} />;
 }
 
@@ -98,14 +107,20 @@ function FiltersForm({ initial }: { initial: Filters }) {
   }
 
   return (
-    <form className="stack" onSubmit={submit}>
-      <div className="set-row">
-        <div className="set-label">
-          <h3>Where</h3>
-          <p className="muted small">Jobs with no location still show.</p>
-        </div>
-        <div className="stack">
-          <div className="chip-row" role="group" aria-label="Work modes">
+    <div className="page">
+      <SetupHead
+        sub="Jobs that don't pass move to Filtered out, with the reason. Nothing is deleted."
+        actions={
+          <Button type="submit" form="job-filters" busy={m.saveFilters.isPending}>
+            Save filters
+          </Button>
+        }
+      />
+      {error ? <Notice>{error}</Notice> : null}
+      {saved ? <Notice tone="success">Filters saved.</Notice> : null}
+      <form id="job-filters" className="settings-form" onSubmit={submit}>
+        <SettingRow title="Where" hint="Jobs with no location still show.">
+          <div className="chips" role="group" aria-label="Work modes">
             {(
               [
                 ["remote_ok", "Remote"],
@@ -117,45 +132,48 @@ function FiltersForm({ initial }: { initial: Filters }) {
                 key={key}
                 type="button"
                 aria-pressed={f[key]}
-                className={`chip-toggle${f[key] ? " is-on" : ""}`}
+                className={`chip${f[key] ? " is-on" : ""}`}
                 onClick={() => set(key, !f[key])}
               >
-                {f[key] ? "✓ " : ""}
+                {f[key] ? <CheckIcon /> : null}
                 {label}
               </button>
             ))}
           </div>
-
           <Field
             label="Cities or regions"
             placeholder="Tukwila, Seattle"
             value={text.locations}
             onChange={(e) => setT("locations")(e.target.value)}
           />
-
-          <details className="advanced-box" open={Boolean(text.lat || text.lon || text.radius)}>
-            <summary className="small muted">Advanced: distance from coordinates</summary>
-            <div className="form-grid" style={{ marginTop: 12 }}>
-              <Field label="Home latitude" inputMode="decimal" value={text.lat} onChange={(e) => setT("lat")(e.target.value)} />
-              <Field label="Home longitude" inputMode="decimal" value={text.lon} onChange={(e) => setT("lon")(e.target.value)} />
+          <details open={Boolean(initial.home_lat || initial.home_lon || initial.radius_miles)}>
+            <summary>Advanced: distance from home</summary>
+            <div className="form-grid details-body">
               <Field
-                label="Radius in miles"
+                label="Home latitude"
+                inputMode="decimal"
+                value={text.lat}
+                onChange={(e) => setT("lat")(e.target.value)}
+              />
+              <Field
+                label="Home longitude"
+                inputMode="decimal"
+                value={text.lon}
+                onChange={(e) => setT("lon")(e.target.value)}
+              />
+              <Field
+                label="Miles"
                 inputMode="numeric"
+                placeholder="Any"
                 value={text.radius}
                 hint="Used when a posting includes coordinates"
                 onChange={(e) => setT("radius")(e.target.value)}
               />
             </div>
           </details>
-        </div>
-      </div>
+        </SettingRow>
 
-      <div className="set-row">
-        <div className="set-label">
-          <h3>Pay per hour</h3>
-          <p className="muted small">Yearly pay is converted at 2,080 hours.</p>
-        </div>
-        <div className="stack">
+        <SettingRow title="Pay per hour" hint="Yearly pay is converted at 2,080 hours.">
           <div className="form-grid">
             <Field
               label="Least you'd take"
@@ -168,63 +186,50 @@ function FiltersForm({ initial }: { initial: Filters }) {
               label="What you want"
               inputMode="decimal"
               value={text.target}
-              hint={yearlyHint(text.target) || "Shown next to each posting's pay"}
+              hint={yearlyHint(text.target) || "Compared with each job's pay"}
               onChange={(e) => setT("target")(e.target.value)}
             />
           </div>
-          <div className="row-between">
-            <span className="row-title">Hide jobs that don&apos;t post pay</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={f.hide_unpaid_postings}
-              aria-label="Hide jobs that don't post pay"
-              className={`toggle-sw${f.hide_unpaid_postings ? " is-on" : ""}`}
-              onClick={() => set("hide_unpaid_postings", !f.hide_unpaid_postings)}
-            >
-              <span className="toggle-thumb" />
-            </button>
+          <Switch
+            label="Hide jobs that don't post pay"
+            checked={f.hide_unpaid_postings}
+            onChange={(v) => set("hide_unpaid_postings", v)}
+          />
+        </SettingRow>
+
+        <SettingRow title="Shifts" hint="Tap once to want it, twice to rule it out.">
+          <div className="chips" role="group" aria-label="Shifts">
+            {SHIFT_OPTIONS.map((s) => {
+              const wanted = f.shifts_wanted.includes(s.value);
+              const excluded = f.shifts_excluded.includes(s.value);
+              return (
+                <button
+                  key={s.value}
+                  type="button"
+                  className={`chip${wanted ? " is-on" : ""}${excluded ? " is-off" : ""}`}
+                  aria-label={`${s.label}: ${wanted ? "wanted" : excluded ? "ruled out" : "any"}`}
+                  onClick={() => cycleShift(s.value)}
+                >
+                  {wanted ? <CheckIcon /> : excluded ? <CloseIcon /> : null}
+                  {s.label}
+                </button>
+              );
+            })}
           </div>
-        </div>
-      </div>
+        </SettingRow>
 
-      <div className="set-row">
-        <div className="set-label">
-          <h3>Shifts</h3>
-          <p className="muted small">Tap once to want it, twice to rule it out.</p>
-        </div>
-        <div className="chip-row" role="group" aria-label="Shifts">
-          {SHIFT_OPTIONS.map((s) => {
-            const wanted = f.shifts_wanted.includes(s.value);
-            const excluded = f.shifts_excluded.includes(s.value);
-            return (
-              <button
-                key={s.value}
-                type="button"
-                className={`chip-toggle${wanted ? " is-on" : ""}${excluded ? " is-off" : ""}`}
-                aria-label={`${s.label}: ${wanted ? "wanted" : excluded ? "excluded" : "any"}`}
-                onClick={() => cycleShift(s.value)}
-              >
-                {wanted ? "✓ " : excluded ? "✕ " : ""}
-                {s.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="set-row">
-        <div className="set-label">
-          <h3>Words, companies, clearance</h3>
-          <p className="muted small">Separate with commas.</p>
-        </div>
-        <div className="stack">
+        <SettingRow title="Words, companies, clearance" hint="Separate with commas.">
           <div className="form-grid">
             <Field
               label="Hide jobs that mention"
               placeholder="commission only"
               value={text.exclude}
               onChange={(e) => setT("exclude")(e.target.value)}
+            />
+            <Field
+              label="Only show jobs that mention one of"
+              value={text.require}
+              onChange={(e) => setT("require")(e.target.value)}
             />
             <Field
               label="Hide these companies"
@@ -243,21 +248,8 @@ function FiltersForm({ initial }: { initial: Filters }) {
               onChange={(e) => set("clearance_held", e.target.value as Filters["clearance_held"])}
             />
           </div>
-          <Field
-            label="Only jobs mentioning one of (optional)"
-            value={text.require}
-            onChange={(e) => setT("require")(e.target.value)}
-          />
-        </div>
-      </div>
-
-      {error ? <Notice>{error}</Notice> : null}
-      {saved ? <Notice tone="success">Filters saved.</Notice> : null}
-      <div className="row">
-        <Button type="submit" busy={m.saveFilters.isPending}>
-          Save filters
-        </Button>
-      </div>
-    </form>
+        </SettingRow>
+      </form>
+    </div>
   );
 }

@@ -10,8 +10,8 @@ import { JobsPage } from "./pages/jobs/JobsPage";
 import { PostingPage } from "./pages/jobs/PostingPage";
 import { LoginPage } from "./pages/Login";
 import { MfaChallengePage } from "./pages/MfaChallenge";
+import { NotFoundPage } from "./pages/NotFound";
 import { OverviewPage } from "./pages/Overview";
-import { PlaceholderPage } from "./pages/Placeholder";
 import { RegisterPage } from "./pages/Register";
 import { ApplicationPage } from "./pages/tracker/ApplicationPage";
 import { TrackerPage } from "./pages/tracker/TrackerPage";
@@ -82,7 +82,7 @@ export function App() {
             <Route path="settings/notifications" element={<NotificationsPage />} />
             <Route path="settings/data" element={<DataPage />} />
             <Route path="settings/api" element={<ApiAccessPage />} />
-            <Route path="*" element={<PlaceholderPage title="Page not found" summary="That page doesn't exist." />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
       </Suspense>

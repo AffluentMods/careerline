@@ -5,6 +5,7 @@ import {
   convertForm,
   entryDates,
   entryState,
+  entrySubtitle,
   entryTitle,
   fromForm,
   parentOptions,
@@ -70,15 +71,23 @@ describe("form conversion", () => {
 
 describe("display helpers", () => {
   it("formats date ranges", () => {
-    expect(entryDates(entry({ data: { start: "2021-03", end: null } }))).toBe("Mar 2021 – Present");
-    expect(entryDates(entry({ data: { start: "2018", end: "2020-12" } }))).toBe("2018 – Dec 2020");
+    expect(entryDates(entry({ data: { start: "2021-03", end: null } }))).toBe("March 2021 to now");
+    expect(entryDates(entry({ data: { start: "2018", end: "2020-12" } }))).toBe("2018 to December 2020");
+    expect(entryDates(entry({ data: { start: "2020-02", end: "2020-11" } }))).toBe("February to November 2020");
     expect(entryDates(entry({ kind: "education", data: { start: "2024", status: "in_progress" } }))).toBe(
-      "2024 – In progress",
+      "since 2024, in progress",
     );
     expect(entryDates(entry({ kind: "certification", data: { status: "in_progress", target_date: "2027" } }))).toBe(
-      "Target 2027",
+      "in progress, aiming for 2027",
     );
     expect(entryDates(entry({ kind: "skill", data: { name: "Go" } }))).toBe("");
+  });
+
+  it("puts the employer and place in one line", () => {
+    expect(entrySubtitle(entry({ data: { title: "Analyst", employer: "Northwind", location: "Tacoma, WA" } }))).toBe(
+      "Northwind, Tacoma, WA",
+    );
+    expect(entrySubtitle(entry({ data: { title: "Analyst" } }))).toBe("");
   });
 
   it("titles each kind", () => {

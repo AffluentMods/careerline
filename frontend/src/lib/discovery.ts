@@ -32,7 +32,7 @@ export interface Adapter {
 export const ADAPTER_GROUPS: { group: AdapterGroup; title: string; blurb: string }[] = [
   {
     group: "inbox",
-    title: "LinkedIn, Indeed & co. (via your alert emails)",
+    title: "LinkedIn, Indeed and more, through your alert emails",
     blurb: "The big sites don't allow scraping, but they email you matching jobs. CareerLine reads those emails.",
   },
   { group: "search", title: "Job search engines", blurb: "Keyword and location search across many sites." },
@@ -182,8 +182,8 @@ export interface Filters {
 export const SHIFT_OPTIONS: { value: string; label: string }[] = [
   { value: "day", label: "Day" },
   { value: "early", label: "Early" },
-  { value: "evening", label: "Evening / swing" },
-  { value: "night", label: "Night / overnight" },
+  { value: "evening", label: "Evening" },
+  { value: "night", label: "Overnight" },
   { value: "weekend", label: "Weekends" },
   { value: "rotating", label: "Rotating" },
   { value: "on_call", label: "On-call" },
@@ -212,10 +212,6 @@ export function splitList(raw: string): string[] {
   return out;
 }
 
-export function scoreTone(score: number): "high" | "mid" | "low" {
-  return score >= 75 ? "high" : score >= 50 ? "mid" : "low";
-}
-
 export const discoveryKeys = {
   all: ["discovery"] as const,
   adapters: ["discovery", "adapters"] as const,
@@ -238,8 +234,8 @@ export type WeightKey = Sector | "contract" | "stretch" | "equivalent" | "eligib
 
 export const DETAIL_WEIGHTS: { value: WeightKey; label: string; hint: string }[] = [
   { value: "contract", label: "Contract or temporary", hint: "Contract, contract-to-hire, temporary, limited duration." },
-  { value: "stretch", label: "Stretch (5+ years asked)", hint: "The posting requires five or more years of experience." },
-  { value: "equivalent", label: "Or equivalent experience", hint: "Experience can stand in for the degree." },
+  { value: "stretch", label: "Asks for 5 or more years", hint: "Marked as a stretch." },
+  { value: "equivalent", label: "Accepts equivalent experience", hint: "Experience can stand in for the degree." },
   { value: "eligible_list", label: "Eligible list", hint: "Government hiring from a ranked list of applicants." },
 ];
 

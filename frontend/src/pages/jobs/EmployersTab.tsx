@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useRef, useState, type FormEvent } from "react";
+import { CloseIcon, PlusIcon } from "../../components/icons";
 import { Button, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
@@ -15,12 +16,20 @@ import {
   type SectorGuess,
   type WeightKey,
 } from "../../lib/discovery";
+import { SetupHead } from "./SetupHead";
 
 /** Jobs, Employers: how employer type and job details move the score, and your employer list. */
 export function EmployersTab() {
   const scoring = useScoring();
   if (scoring.isPending) return <FullPageLoader />;
-  if (scoring.isError) return <Notice>{errorMessage(scoring.error)}</Notice>;
+  if (scoring.isError) {
+    return (
+      <div className="page">
+        <SetupHead />
+        <Notice>{errorMessage(scoring.error)}</Notice>
+      </div>
+    );
+  }
   return <EmployersForm initial={scoring.data} live={scoring.data} />;
 }
 
@@ -44,27 +53,23 @@ function WeightRow({
   const leftPct = value >= 0 ? 50 : 50 - pct;
 
   return (
-    <li className="weight-row-v2">
-      <div className="weight-meta">
-        <label htmlFor={id} className="weight-label">
+    <li>
+      <div className="grow">
+        <label htmlFor={id} className="row-title">
           {label}
         </label>
-        <p className="field-hint" id={`${id}-hint`}>
+        <p className="muted small" id={`${id}-hint`}>
           {hint}
           {value !== fallback ? ` Default ${signed(fallback)}.` : ""}
         </p>
       </div>
-      <div className="weight-bar-track" aria-hidden="true">
-        <span className="weight-bar-zero" />
+      <div className="weight-bar wide-only" aria-hidden="true">
         {value !== 0 ? (
-          <span
-            className={`weight-bar-fill${value > 0 ? " is-pos" : " is-neg"}`}
-            style={{ left: `${leftPct}%`, width: `${pct}%` }}
-          />
+          <span className={value > 0 ? undefined : "is-minus"} style={{ left: `${leftPct}%`, width: `${pct}%` }} />
         ) : null}
       </div>
-      <div className="weight-input">
-        <input
+      <input
+        className="weight-input num"
           id={id}
           type="text"
           inputMode="numeric"
@@ -81,8 +86,7 @@ function WeightRow({
             }
           }}
           onBlur={() => setText(String(value))}
-        />
-      </div>
+      />
     </li>
   );
 }
@@ -96,6 +100,7 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
     initial.employers.map((e, i) => ({ ...e, id: i })),
   );
   const [resets, setResets] = useState(0);
+  const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newSector, setNewSector] = useState<Sector | "">("");
   const [addError, setAddError] = useState("");
@@ -129,6 +134,7 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
     setNewName("");
     setNewSector("");
     setAddError("");
+    setAdding(false);
     changed();
   }
 
@@ -160,155 +166,130 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
   const atDefaults = Object.entries(initial.defaults).every(([k, v]) => weights[k as WeightKey] === v);
 
   return (
-    <section className="stack" aria-label="Employers and scoring">
-      <div className="today-grid">
-        <div className="today-main">
-          <div className="row-between" style={{ marginBottom: 8 }}>
-            <div />
-            <div className="row">
-              {!atDefaults ? (
-                <button
-                  type="button"
-                  className="link-btn small"
-                  onClick={() => {
-                    setWeights({ ...initial.defaults });
-                    setResets(resets + 1);
-                    changed();
-                  }}
-                >
-                  Reset all to defaults
-                </button>
-              ) : null}
-              <Button busy={m.saveScoring.isPending} onClick={save}>
-                Save scoring settings
+    <div className="page">
+      <SetupHead
+        sub="Points added to each job's fit score. Every change is listed on the job."
+        actions={
+          <>
+            {!atDefaults ? (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setWeights({ ...initial.defaults });
+                  setResets(resets + 1);
+                  changed();
+                }}
+              >
+                Reset to defaults
               </Button>
-            </div>
-          </div>
+            ) : null}
+            <Button busy={m.saveScoring.isPending} onClick={save}>
+              Save scoring
+            </Button>
+          </>
+        }
+      />
+      {m.saveScoring.error ? <Notice>{errorMessage(m.saveScoring.error)}</Notice> : null}
+      {saved ? <Notice tone="success">Saved. Every job&apos;s score now uses these settings.</Notice> : null}
 
-          {m.saveScoring.error ? <Notice>{errorMessage(m.saveScoring.error)}</Notice> : null}
-          {saved ? <Notice tone="success">Saved. Every job&apos;s score now uses these settings.</Notice> : null}
+      <div className="with-side">
+        <ul className="rows tight">
+          {[...SECTORS, ...DETAIL_WEIGHTS].map((w) => (
+            <WeightRow
+              key={`${w.value}-${resets}`}
+              id={`w-${w.value}`}
+              label={w.label}
+              hint={w.hint}
+              value={weights[w.value]}
+              fallback={initial.defaults[w.value]}
+              onChange={(v) => setWeight(w.value, v)}
+            />
+          ))}
+        </ul>
 
-          <ul className="weight-list-v2">
-            {SECTORS.map((s) => (
-              <WeightRow
-                key={`${s.value}-${resets}`}
-                id={`w-${s.value}`}
-                label={s.label}
-                hint={s.hint}
-                value={weights[s.value]}
-                fallback={initial.defaults[s.value]}
-                onChange={(v) => setWeight(s.value, v)}
-              />
-            ))}
-            {DETAIL_WEIGHTS.map((d) => (
-              <WeightRow
-                key={`${d.value}-${resets}`}
-                id={`w-${d.value}`}
-                label={d.label}
-                hint={d.hint}
-                value={weights[d.value]}
-                fallback={initial.defaults[d.value]}
-                onChange={(v) => setWeight(d.value, v)}
-              />
-            ))}
-          </ul>
-        </div>
-
-        <aside className="today-rail">
-          <div className="panel-box stack">
-            <section className="stack-sm">
-              <h3>Check a company</h3>
+        <aside className="panel" aria-label="Employers">
+          <section className="stack">
+            <div>
+              <h2>Check a company</h2>
               <p className="muted small">See which type it gets, and why.</p>
-              <form className="stack-sm" onSubmit={runCheck}>
-                <Field label="Company name" value={check} maxLength={200} onChange={(e) => setCheck(e.target.value)} />
+            </div>
+            <form className="stack" onSubmit={runCheck}>
+              <Field label="Company name" value={check} maxLength={200} onChange={(e) => setCheck(e.target.value)} />
+              <div>
                 <Button type="submit" variant="secondary" disabled={!check.trim()}>
-                  Check
+                  Check company
                 </Button>
-              </form>
-              {guess ? (
-                <p className="small" role="status">
-                  <strong>{guess.name}</strong>: {sectorLabel(guess.sector)}, {guess.why}.
-                </p>
-              ) : null}
-            </section>
-
-            <section className="stack-sm" style={{ paddingTop: 18, borderTop: "1px solid var(--border)" }}>
-              <h3>Your own list</h3>
-              <p className="muted small">
-                Checked before the {live.builtin_count} employers CareerLine knows.
+              </div>
+            </form>
+            {guess ? (
+              <p role="status">
+                <strong>{guess.name}</strong>: {sectorLabel(guess.sector)}, {guess.why}.
               </p>
-              {live.seeded && employers.length ? (
-                <Notice tone="info">This list starts from your preferred companies. Check each type, then save to keep it.</Notice>
-              ) : null}
-              {employers.length ? (
-                <div className="table-wrap">
-                  <table className="data-table employer-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Employer</th>
-                        <th scope="col">Type</th>
-                        <th scope="col">
-                          <span className="sr-only">Remove</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {employers.map((e, i) => (
-                        <tr key={e.id}>
-                          <td>
-                            <input
-                              aria-label={`Employer name ${i + 1}`}
-                              value={e.name}
-                              maxLength={200}
-                              onChange={(ev) => {
-                                setEmployers(employers.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)));
-                                changed();
-                              }}
-                            />
-                          </td>
-                          <td>
-                            <select
-                              aria-label={`Type of ${e.name || "employer"}`}
-                              value={e.sector}
-                              onChange={(ev) => {
-                                setEmployers(
-                                  employers.map((x, j) => (j === i ? { ...x, sector: ev.target.value as Sector } : x)),
-                                );
-                                changed();
-                              }}
-                            >
-                              {SECTORS.map((s) => (
-                                <option key={s.value} value={s.value}>
-                                  {s.label}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="cell-action">
-                            <button
-                              type="button"
-                              className="link-btn small"
-                              aria-label={`Remove ${e.name || "this employer"}`}
-                              onClick={() => {
-                                setEmployers(employers.filter((_, j) => j !== i));
-                                changed();
-                              }}
-                            >
-                              Remove
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
+            ) : null}
+          </section>
 
-              <form className="stack-sm" onSubmit={add}>
+          <section className="sec stack">
+            <div>
+              <h2>Your own list</h2>
+              <p className="muted small">Checked before the {live.builtin_count} employers CareerLine knows.</p>
+            </div>
+            {live.seeded && employers.length ? (
+              <Notice tone="info">
+                This list starts from your preferred companies. Check each type, then save to keep it.
+              </Notice>
+            ) : null}
+            {employers.length ? (
+              <ul className="stack-sm">
+                {employers.map((e, i) => (
+                  <li key={e.id} className="employer-row">
+                    <input
+                      aria-label={`Employer name ${i + 1}`}
+                      value={e.name}
+                      maxLength={200}
+                      onChange={(ev) => {
+                        setEmployers(employers.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)));
+                        changed();
+                      }}
+                    />
+                    <select
+                      aria-label={`Type of ${e.name || "employer"}`}
+                      value={e.sector}
+                      onChange={(ev) => {
+                        setEmployers(
+                          employers.map((x, j) => (j === i ? { ...x, sector: ev.target.value as Sector } : x)),
+                        );
+                        changed();
+                      }}
+                    >
+                      {SECTORS.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Remove ${e.name || "this employer"}`}
+                      title="Remove"
+                      onClick={() => {
+                        setEmployers(employers.filter((_, j) => j !== i));
+                        changed();
+                      }}
+                    >
+                      <CloseIcon />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {adding ? (
+              <form className="stack" onSubmit={add}>
                 <Field
                   label="Employer name"
                   placeholder="City of Tacoma"
                   maxLength={200}
+                  autoFocus
                   value={newName}
                   onChange={(e) => {
                     setNewName(e.target.value);
@@ -322,15 +303,32 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
                   options={SECTORS.map((s) => ({ value: s.value, label: s.label }))}
                   onChange={(e) => setNewSector(e.target.value as Sector | "")}
                 />
-                <Button type="submit" variant="secondary" disabled={!newName.trim()} busy={m.classify.isPending && !guess}>
-                  Add employer
-                </Button>
+                {addError ? <p className="small text-danger">{addError}</p> : null}
+                <div className="row">
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    disabled={!newName.trim()}
+                    busy={m.classify.isPending && m.classify.variables !== check.trim()}
+                  >
+                    Add employer
+                  </Button>
+                  <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
+                    Cancel
+                  </Button>
+                </div>
               </form>
-              {addError ? <p className="small text-danger">{addError}</p> : null}
-            </section>
-          </div>
+            ) : (
+              <div>
+                <Button variant="secondary" onClick={() => setAdding(true)}>
+                  <PlusIcon />
+                  Add an employer
+                </Button>
+              </div>
+            )}
+          </section>
         </aside>
       </div>
-    </section>
+    </div>
   );
 }

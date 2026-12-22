@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
-import { Button, Card, Checkbox, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
+import { Button, Field, FullPageLoader, Notice, RadioRows, SettingRow, Switch } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   FEATURE_LABEL,
@@ -11,29 +11,28 @@ import {
   type AiProvider,
   type AiSettings,
 } from "../../lib/ai";
-import { centsToInput, parseMoney } from "../../lib/tracker";
-import { SettingsNav } from "./SettingsNav";
+import { centsToInput, formatAgo, parseMoney } from "../../lib/tracker";
+import { PROVIDER_NAME, SettingsLayout } from "./SettingsLayout";
 
 const PROVIDERS: { value: AiProvider; label: string; hint: string }[] = [
-  { value: "none", label: "Off", hint: "Keyword scoring and templates only. Nothing is sent anywhere." },
-  { value: "anthropic", label: "Anthropic (Claude)", hint: "Uses your own Anthropic API key." },
-  { value: "openai", label: "OpenAI-compatible API", hint: "Any service with an OpenAI-style /chat/completions endpoint." },
-  { value: "ollama", label: "Ollama (local models)", hint: "Runs models on your own machine. Free and private." },
+  { value: "none", label: PROVIDER_NAME.none, hint: "Keyword scoring and templates. Nothing is sent anywhere." },
+  { value: "anthropic", label: PROVIDER_NAME.anthropic, hint: "Uses your own API key" },
+  { value: "openai", label: PROVIDER_NAME.openai, hint: "Uses your own API key" },
+  { value: "ollama", label: PROVIDER_NAME.ollama, hint: "Local models that you run yourself" },
 ];
 
 export function AiSettingsPage() {
   const settings = useAiSettings();
   return (
-    <div className="page">
-      <header className="page-head">
-        <h1>Settings</h1>
-      </header>
-      <SettingsNav />
+    <SettingsLayout
+      at="ai"
+      sub="Optional. AI only uses your verified vault facts, and job postings are treated as untrusted text."
+    >
       {settings.isPending ? <FullPageLoader /> : null}
       {settings.isError ? <Notice>{errorMessage(settings.error)}</Notice> : null}
       {settings.data ? <AiForm initial={settings.data} /> : null}
-      <UsageCard />
-    </div>
+      <Usage />
+    </SettingsLayout>
   );
 }
 
@@ -81,113 +80,130 @@ function AiForm({ initial }: { initial: AiSettings }) {
     }
   }
 
+  const modelFields = (
+    <>
+      <Field
+        label="Scoring"
+        value={models.scoring}
+        placeholder={defaults.scoring}
+        hint="A fast, inexpensive model"
+        required={provider !== "anthropic"}
+        onChange={(e) => setModels({ ...models, scoring: e.target.value })}
+      />
+      <Field
+        label="Writing"
+        value={models.writing}
+        placeholder={defaults.writing}
+        hint="Resumes and cover letters"
+        required={provider !== "anthropic"}
+        onChange={(e) => setModels({ ...models, writing: e.target.value })}
+      />
+      <Field
+        label="Chat"
+        value={models.chat}
+        placeholder={defaults.chat}
+        hint="Assistant and practice interviews"
+        required={provider !== "anthropic"}
+        onChange={(e) => setModels({ ...models, chat: e.target.value })}
+      />
+    </>
+  );
+  const savedKey = initial.has_api_key && initial.provider === provider;
+
   return (
     <form className="stack" onSubmit={submit}>
-      <Card
-        title="AI provider"
-        description="AI is optional. Every AI feature uses only your verified vault facts, and job postings are always treated as untrusted data."
-      >
-        <SelectField
-          label="Provider"
-          value={provider}
-          options={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
-          hint={PROVIDERS.find((p) => p.value === provider)?.hint}
-          onChange={(e) => {
-            const next = e.target.value as AiProvider;
-            setProvider(next);
-            setBaseUrl(next === provider ? baseUrl : (initial.default_base_urls[next] ?? ""));
-          }}
-        />
-        {needsUrl ? (
-          <Field
-            label="API base URL"
-            type="url"
-            required
-            value={baseUrl}
-            placeholder={initial.default_base_urls[provider]}
-            hint={
-              initial.private_endpoints_allowed
-                ? "Local and private-network addresses are allowed for you."
-                : "Only public internet addresses are allowed on this server."
-            }
-            onChange={(e) => setBaseUrl(e.target.value)}
-          />
-        ) : null}
-        {needsKey ? (
-          <Field
-            label="API key"
-            type="password"
-            autoComplete="off"
-            value={apiKey}
-            required={provider === "anthropic" && !(initial.provider === "anthropic" && initial.has_api_key)}
-            hint={
-              initial.has_api_key && initial.provider === provider
-                ? "A key is saved (encrypted). Leave blank to keep it."
-                : "Stored encrypted and never shown again."
-            }
-            onChange={(e) => setApiKey(e.target.value)}
-          />
-        ) : null}
-        {provider !== "none" ? (
-          <div className="form-grid">
+      <RadioRows
+        legend="Which model should CareerLine use?"
+        name="provider"
+        value={provider}
+        options={PROVIDERS}
+        onChange={(next) => {
+          setProvider(next);
+          setSaved(false);
+          setBaseUrl(next === initial.provider ? initial.base_url : (initial.default_base_urls[next] ?? ""));
+        }}
+      />
+
+      {provider !== "none" ? (
+        <div className="ai-rows">
+          {needsUrl || needsKey ? (
+            <SettingRow title="Connection" hint={needsKey ? "The key is your own. Calls are billed to it." : undefined}>
+              {needsUrl ? (
+                <Field
+                  label="API base URL"
+                  type="url"
+                  required
+                  value={baseUrl}
+                  placeholder={initial.default_base_urls[provider]}
+                  hint={
+                    initial.private_endpoints_allowed
+                      ? "Local and private-network addresses are allowed for you."
+                      : "Only public internet addresses are allowed on this server."
+                  }
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                />
+              ) : null}
+              {needsKey ? (
+                <Field
+                  label="API key"
+                  type="password"
+                  autoComplete="off"
+                  value={apiKey}
+                  required={provider === "anthropic" && !savedKey}
+                  placeholder={savedKey ? "Saved. Type to replace it." : undefined}
+                  hint="Stored encrypted and never shown again."
+                  onChange={(e) => setApiKey(e.target.value)}
+                />
+              ) : null}
+            </SettingRow>
+          ) : null}
+          <SettingRow title="Cost" hint="AI calls stop when estimated spend reaches this.">
             <Field
-              label="Model for scoring"
-              value={models.scoring}
-              placeholder={defaults.scoring}
-              hint="A fast, inexpensive model"
-              required={provider !== "anthropic"}
-              onChange={(e) => setModels({ ...models, scoring: e.target.value })}
-            />
-            <Field
-              label="Model for writing"
-              value={models.writing}
-              placeholder={defaults.writing}
-              hint="Resumes and cover letters"
-              required={provider !== "anthropic"}
-              onChange={(e) => setModels({ ...models, writing: e.target.value })}
-            />
-            <Field
-              label="Model for chat"
-              value={models.chat}
-              placeholder={defaults.chat}
-              hint="Assistant and mock interviews"
-              required={provider !== "anthropic"}
-              onChange={(e) => setModels({ ...models, chat: e.target.value })}
-            />
-            <Field
-              label="Monthly budget in USD (optional)"
+              label="Monthly limit in dollars (optional)"
               inputMode="decimal"
               value={budget}
-              hint="AI calls stop when estimated spend reaches this"
+              placeholder="No limit"
               onChange={(e) => setBudget(e.target.value)}
             />
-          </div>
-        ) : null}
-        {provider !== "none" ? (
-          <div className="stack-sm">
-            <Checkbox
-              label="Remove emails, phone numbers, and street addresses before sending text to a hosted provider"
+          </SettingRow>
+          <SettingRow title="Privacy and scoring">
+            <Switch
+              label="Remove contact details first"
+              hint="Emails, phone numbers and street addresses are stripped before sending to a hosted model"
               checked={redact}
-              onChange={(e) => setRedact(e.target.checked)}
+              onChange={setRedact}
             />
-            <Checkbox
-              label="Score new matching jobs with AI automatically"
-              hint="Other jobs get a free keyword score. You can always rescore one job by hand."
+            <Switch
+              label="Score new matches with AI"
+              hint="Other jobs get a free keyword score. You can always score one by hand."
               checked={autoScore}
-              onChange={(e) => setAutoScore(e.target.checked)}
+              onChange={setAutoScore}
             />
-          </div>
-        ) : null}
-      </Card>
+          </SettingRow>
+          {provider === "anthropic" ? (
+            <SettingRow title="Advanced" hint="The defaults suit most people.">
+              <details>
+                <summary>Choose models for scoring, writing and chat</summary>
+                <div className="stack details-body">{modelFields}</div>
+              </details>
+            </SettingRow>
+          ) : (
+            <SettingRow title="Models" hint="The exact names your service uses.">
+              {modelFields}
+            </SettingRow>
+          )}
+        </div>
+      ) : null}
+
       {error ? <Notice>{error}</Notice> : null}
       {saved ? <Notice tone="success">AI settings saved.</Notice> : null}
       {m.test.data ? (
         <Notice tone="success">
-          Connected to {m.test.data.model} in {(m.test.data.duration_ms / 1000).toFixed(1)}s.
+          Connected to {m.test.data.model} in {(m.test.data.duration_ms / 1000).toFixed(1)} seconds.
         </Notice>
       ) : null}
       {m.test.error ? <Notice>{errorMessage(m.test.error)}</Notice> : null}
-      <div className="row">
+      <div className="settings-save">
         <Button type="submit" busy={m.save.isPending}>
           Save AI settings
         </Button>
@@ -201,57 +217,71 @@ function AiForm({ initial }: { initial: AiSettings }) {
   );
 }
 
-function UsageCard() {
+function Usage() {
   const usage = useAiUsage();
   if (!usage.data || usage.data.month_calls === 0) return null;
   const u = usage.data;
+  const problems = u.recent.filter((r) => r.status !== "ok").slice(0, 8);
   return (
-    <Card
-      title="Usage this month"
-      description={`${u.month_calls} calls, about ${formatMicros(u.month_cost_micros)}${
-        u.unknown_cost_calls ? ` (plus ${u.unknown_cost_calls} calls with no known price)` : ""
-      }. Estimates from published prices; your provider's bill is authoritative.`}
-    >
-      <div className="table-wrap">
+    <section className="sec">
+      <h2>Used this month</h2>
+      <p className="muted">
+        {u.month_calls} call{u.month_calls === 1 ? "" : "s"}, about {formatMicros(u.month_cost_micros)}
+        {u.unknown_cost_calls ? `, plus ${u.unknown_cost_calls} with no known price` : ""}. Estimated from published
+        prices. Your provider&apos;s bill is what counts.
+      </p>
+      <div className="table-wrap details-body">
         <table className="data-table">
           <thead>
             <tr>
-              <th>Feature</th>
-              <th>Calls</th>
-              <th>Tokens in / out</th>
-              <th>Est. cost</th>
+              <th scope="col">Used for</th>
+              <th scope="col" className="num-col">
+                Calls
+              </th>
+              <th scope="col" className="num-col">
+                Tokens in
+              </th>
+              <th scope="col" className="num-col">
+                Tokens out
+              </th>
+              <th scope="col" className="num-col">
+                About
+              </th>
             </tr>
           </thead>
           <tbody>
             {u.by_feature.map((f) => (
               <tr key={f.feature}>
-                <td data-label="Feature">{FEATURE_LABEL[f.feature] ?? f.feature}</td>
-                <td data-label="Calls">{f.calls}</td>
-                <td data-label="Tokens">
-                  {f.input_tokens.toLocaleString()} / {f.output_tokens.toLocaleString()}
-                </td>
-                <td data-label="Est. cost">{formatMicros(f.cost_micros)}</td>
+                <td>{FEATURE_LABEL[f.feature] ?? f.feature}</td>
+                <td className="num-col">{f.calls}</td>
+                <td className="num-col">{f.input_tokens.toLocaleString()}</td>
+                <td className="num-col">{f.output_tokens.toLocaleString()}</td>
+                <td className="num-col">{formatMicros(f.cost_micros)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {u.recent.some((r) => r.status !== "ok") ? (
-        <details>
-          <summary className="small">Recent problems</summary>
-          <ul className="files">
-            {u.recent
-              .filter((r) => r.status !== "ok")
-              .slice(0, 8)
-              .map((r, i) => (
-                <li key={i} className="small">
-                  {new Date(r.created_at).toLocaleString()} · {FEATURE_LABEL[r.feature] ?? r.feature} · {r.status}
-                  {r.error ? ` — ${r.error}` : ""}
-                </li>
-              ))}
+      {problems.length ? (
+        <details className="details-body">
+          <summary>Recent problems</summary>
+          <ul className="rows tight">
+            {problems.map((r, i) => (
+              <li key={i}>
+                <div>
+                  <div>
+                    {FEATURE_LABEL[r.feature] ?? r.feature}, {r.status.replaceAll("_", " ")}
+                  </div>
+                  <div className="muted small">
+                    {formatAgo(r.created_at)}
+                    {r.error ? `: ${r.error}` : ""}
+                  </div>
+                </div>
+              </li>
+            ))}
           </ul>
         </details>
       ) : null}
-    </Card>
+    </section>
   );
 }

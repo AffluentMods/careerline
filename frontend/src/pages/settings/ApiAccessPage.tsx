@@ -1,47 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Button, Card, Checkbox, Field, Notice, SelectField } from "../../components/ui";
+import { ConfirmIdentity } from "../../components/ConfirmIdentity";
+import { Menu } from "../../components/Menu";
+import { Button, ConfirmRow, Field, Notice, RadioRows, SelectField, SettingRow } from "../../components/ui";
 import { ApiError, errorMessage } from "../../lib/api";
 import {
+  ACCESS_LEVELS,
+  accessLevel,
   connectionSnippets,
   describeScopes,
   EXPIRY_OPTIONS,
   mcpUrl,
   parseExpiry,
-  SCOPE_INFO,
   useApiKeys,
   useCreateApiKey,
   useRevokeApiKey,
   useUpdateApiKeyScopes,
+  type AccessLevel,
   type ApiKey,
   type CreatedApiKey,
   type Scope,
 } from "../../lib/apiAccess";
 import { useAuthStatus, useMe } from "../../lib/auth";
-import { ConfirmIdentity } from "./DataPage";
-import { SettingsNav } from "./SettingsNav";
+import { formatAgo, formatDate } from "../../lib/tracker";
+import { SettingsLayout } from "./SettingsLayout";
 
 export function ApiAccessPage() {
   const [created, setCreated] = useState<CreatedApiKey | null>(null);
   return (
-    <div className="page">
-      <header className="page-head">
-        <h1>Settings</h1>
-      </header>
-      <SettingsNav />
-      <p className="muted">
-        Let your own AI agent (Claude, ChatGPT, or any MCP client) work in your account: read your search, add career
-        facts and jobs, and propose changes. Facts it adds stay drafts until you verify them, and every change it proposes
-        waits for your Confirm, unless you give the key full access.
-      </p>
-      {created ? <NewKeyCard created={created} onDone={() => setCreated(null)} /> : <CreateKeyCard onCreated={setCreated} />}
-      <KeysCard />
-    </div>
+    <SettingsLayout
+      at="api"
+      sub="Let your own AI agent work in your account. Give each agent its own key, so you can revoke one without the others."
+    >
+      {created ? <NewKey created={created} onDone={() => setCreated(null)} /> : <CreateKey onCreated={setCreated} />}
+      <Keys />
+    </SettingsLayout>
   );
 }
 
-function CreateKeyCard({ onCreated }: { onCreated: (k: CreatedApiKey) => void }) {
+function CreateKey({ onCreated }: { onCreated: (k: CreatedApiKey) => void }) {
   const me = useMe();
   const status = useAuthStatus();
   const create = useCreateApiKey();
@@ -68,26 +66,25 @@ function CreateKeyCard({ onCreated }: { onCreated: (k: CreatedApiKey) => void })
 
   const reauthError = create.error instanceof ApiError && create.error.code === "reauth_required";
   return (
-    <Card title="Create an API key" description="Give each agent its own key, so you can see what it did and revoke it on its own.">
-      <form className="stack-sm" onSubmit={submit}>
+    <SettingRow title="New key" hint="No key can touch your password, sign-in or other keys, or export all your data.">
+      <form className="stack" onSubmit={submit}>
         <Field
           label="Name"
-          placeholder="e.g. Claude on my laptop"
+          placeholder="Claude on my laptop"
           maxLength={100}
           required
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <ScopePicker scopes={scopes} onChange={setScopes} />
-        <SelectField label="Expires after" options={EXPIRY_OPTIONS} value={expiry} onChange={(e) => setExpiry(e.target.value)} />
-        <AccessNote />
-        {confirming ? null : (
-          <div>
-            <Button type="submit" busy={create.isPending} disabled={!name.trim() || scopes.length === 0}>
+        <LevelPicker name="new-key-level" scopes={scopes} onChange={setScopes} />
+        <div className="key-create">
+          <SelectField label="Expires after" options={EXPIRY_OPTIONS} value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+          {confirming ? null : (
+            <Button type="submit" busy={create.isPending} disabled={!name.trim()}>
               Create key
             </Button>
-          </div>
-        )}
+          )}
+        </div>
         {create.error && !reauthError ? <Notice>{errorMessage(create.error)}</Notice> : null}
       </form>
       {/* The password check is its own form, so it must sit outside the key form: a form nested in
@@ -102,47 +99,45 @@ function CreateKeyCard({ onCreated }: { onCreated: (k: CreatedApiKey) => void })
           onCancel={() => setConfirming(false)}
         />
       ) : null}
-    </Card>
+    </SettingRow>
   );
 }
 
-/** What a key may do. Full access includes the rest, so they show as included while it's on. */
-function ScopePicker({ scopes, onChange }: { scopes: Scope[]; onChange: (s: Scope[]) => void }) {
-  const full = scopes.includes("full");
-  function toggle(scope: Scope, on: boolean) {
-    if (scope === "full") onChange(on ? ["full"] : ["read", "draft", "propose"]);
-    else onChange(on ? [...scopes, scope] : scopes.filter((x) => x !== scope));
-  }
+/** What a key may do, as one of three levels. A key with another mix keeps it until you pick a level. */
+function LevelPicker({
+  name,
+  scopes,
+  current,
+  onChange,
+}: {
+  name: string;
+  scopes: Scope[];
+  /** What an existing key has now. */
+  current?: Scope[];
+  onChange: (s: Scope[]) => void;
+}) {
+  const custom = current && !accessLevel(current) ? current : null;
+  const options: { value: AccessLevel | "custom"; label: string; hint: string }[] = [
+    ...(custom ? [{ value: "custom" as const, label: "As it is now", hint: `${describeScopes(custom)}.` }] : []),
+    ...ACCESS_LEVELS.map((l) => ({ value: l.level, label: l.label, hint: l.hint })),
+  ];
+  const level = accessLevel(scopes);
   return (
-    <fieldset className="check-group stack-sm" aria-label="What this key may do">
-      <legend>What it may do</legend>
-      {SCOPE_INFO.map((s) => (
-        <Checkbox
-          key={s.scope}
-          label={s.label}
-          hint={s.hint}
-          checked={full || scopes.includes(s.scope)}
-          disabled={full && s.scope !== "full"}
-          onChange={(e) => toggle(s.scope, e.target.checked)}
-        />
-      ))}
-      {full ? (
-        <Notice tone="info">
-          Anyone with this key can change or delete anything in your job search, and nothing waits for your Confirm.
-          Your nightly backups are the way back from a mistake.
-        </Notice>
+    <>
+      <RadioRows
+        legend="What it may do"
+        name={name}
+        value={level ?? "custom"}
+        options={options}
+        onChange={(v) => onChange(v === "custom" ? custom! : ACCESS_LEVELS.find((l) => l.level === v)!.scopes)}
+      />
+      {level === "full" ? (
+        <div className="ask">
+          Anyone with this key can change or delete anything in your job search, and nothing waits for your OK. Your
+          backups are the way back from a mistake.
+        </div>
       ) : null}
-    </fieldset>
-  );
-}
-
-function AccessNote() {
-  return (
-    <p className="small muted">
-      No key can change your password, two-factor, sign-in sessions, or API keys, or export or import all your data.
-      Without full access, a key also can&apos;t edit or delete anything, change settings, or send anything outside
-      this server.
-    </p>
+    </>
   );
 }
 
@@ -151,7 +146,7 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
   return (
     <button
       type="button"
-      className="link-btn small"
+      className="link-btn"
       onClick={async () => {
         await navigator.clipboard?.writeText(text);
         setCopied(true);
@@ -163,56 +158,44 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
   );
 }
 
-function NewKeyCard({ created, onDone }: { created: CreatedApiKey; onDone: () => void }) {
+function NewKey({ created, onDone }: { created: CreatedApiKey; onDone: () => void }) {
   const url = mcpUrl();
+  const parts = [
+    { label: "Server address (MCP)", text: url },
+    ...connectionSnippets(url, created.token),
+  ];
   return (
-    <Card title={`Your new key: ${created.name}`}>
-      <div className="stack-sm">
-        <Notice tone="success">
-          Copy it now. This is the only time it&apos;s shown; CareerLine keeps only a fingerprint of it.
-        </Notice>
-        <div>
-          <div className="row-between">
-            <strong className="small">API key</strong>
-            <CopyButton text={created.token} />
-          </div>
-          <code className="secret" aria-label="API key">
-            {created.token}
-          </code>
+    <SettingRow title={`Your new key: ${created.name}`} hint="Paste it into your agent, then choose Done.">
+      <Notice tone="success">
+        Copy it now. This is the only time it&apos;s shown. CareerLine keeps only a fingerprint of it.
+      </Notice>
+      <div>
+        <div className="row-between">
+          <h3>API key</h3>
+          <CopyButton text={created.token} label="Copy key" />
         </div>
-        <div>
-          <div className="row-between">
-            <strong className="small">Server address (MCP)</strong>
-            <CopyButton text={url} />
-          </div>
-          <code className="secret">{url}</code>
-        </div>
-        <h3 className="small">Connect your AI</h3>
-        {connectionSnippets(url, created.token).map((s) => (
-          <div key={s.label}>
-            <div className="row-between">
-              <span className="small">{s.label}</span>
-              <CopyButton text={s.text} />
-            </div>
-            <pre className="secret snippet">{s.text}</pre>
-          </div>
-        ))}
-        <p className="small muted">
-          The agent must be able to reach this address. On a home network that means an AI app running on one of your own
-          devices (or reaching the server over a VPN such as Tailscale).
-        </p>
-        <div>
-          <Button variant="secondary" onClick={onDone}>
-            Done
-          </Button>
-        </div>
+        <code className="secret" aria-label="API key">
+          {created.token}
+        </code>
       </div>
-    </Card>
+      {parts.map((p) => (
+        <div key={p.label}>
+          <div className="row-between">
+            <h3>{p.label}</h3>
+            <CopyButton text={p.text} />
+          </div>
+          <code className="secret">{p.text}</code>
+        </div>
+      ))}
+      <p className="muted">
+        The agent must be able to reach this address. On a home network that means an AI app on one of your own devices,
+        or one that reaches the server over a VPN such as Tailscale.
+      </p>
+      <div>
+        <Button onClick={onDone}>Done</Button>
+      </div>
+    </SettingRow>
   );
-}
-
-function when(iso: string | null, fallback: string): string {
-  return iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : fallback;
 }
 
 /** Change what an existing key may do. The key itself stays the same. */
@@ -235,20 +218,20 @@ function EditAccess({ k, onDone }: { k: ApiKey; onDone: () => void }) {
 
   const reauthError = update.error instanceof ApiError && update.error.code === "reauth_required";
   return (
-    <div className="stack-sm">
+    <div className="stack">
       <form
-        className="stack-sm"
+        className="stack"
         aria-label={`Access for ${k.name}`}
         onSubmit={(e) => {
           e.preventDefault();
           void run();
         }}
       >
-        <ScopePicker scopes={scopes} onChange={setScopes} />
-        <p className="small muted">The key stays the same, so apps already using it keep working.</p>
+        <LevelPicker name={`level-${k.id}`} scopes={scopes} current={k.scopes} onChange={setScopes} />
+        <p className="muted">The key stays the same, so apps already using it keep working.</p>
         {confirming ? null : (
           <div className="row">
-            <Button type="submit" busy={update.isPending} disabled={scopes.length === 0}>
+            <Button type="submit" busy={update.isPending} disabled={scopes === k.scopes}>
               Save access
             </Button>
             <Button type="button" variant="ghost" onClick={onDone}>
@@ -273,68 +256,82 @@ function EditAccess({ k, onDone }: { k: ApiKey; onDone: () => void }) {
   );
 }
 
+function keyDates(k: ApiKey): string {
+  const used = k.last_used_at ? `last used ${formatAgo(k.last_used_at)}` : "never used";
+  const ends = k.expires_at
+    ? `${k.expired ? "expired" : "expires"} ${formatDate(k.expires_at.slice(0, 10))}`
+    : "never expires";
+  return `Made ${formatAgo(k.created_at)}, ${used}, ${ends}`;
+}
+
 function KeyRow({ k }: { k: ApiKey }) {
   const revoke = useRevokeApiKey();
-  const [sure, setSure] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState<"edit" | "revoke" | null>(null);
   return (
-    <li className="session">
-      <div className="stack-sm">
-        <div>
-          <strong>{k.name}</strong> <code className="small">{k.prefix}…</code>
-          {k.scopes.includes("full") ? <span className="badge badge-warn">Full access</span> : null}
-          {k.expired ? <span className="badge badge-warn">Expired</span> : null}
+    <li>
+      <div className="grow stack-sm">
+        <div className="row-between row-top">
+          <div>
+            <div className="row">
+              <span className="row-title">{k.name}</span>
+              <span className={`badge${accessLevel(k.scopes) === "full" ? " badge-warn" : ""}`}>
+                {describeScopes(k.scopes)}
+              </span>
+              {k.expired ? <span className="badge badge-warn">Expired</span> : null}
+            </div>
+            <div className="muted small">{keyDates(k)}</div>
+            <div className="muted small">
+              Starts with <code>{k.prefix}</code>
+            </div>
+            {k.conversation_id ? (
+              <Link to={`/assistant/${k.conversation_id}`}>
+                {k.pending_proposals
+                  ? `${k.pending_proposals} proposed change${k.pending_proposals === 1 ? "" : "s"} waiting for you`
+                  : "See its proposed changes"}
+              </Link>
+            ) : null}
+          </div>
+          <Menu
+            label={`Change or revoke ${k.name}`}
+            items={[
+              { label: "Change access", onSelect: () => setOpen("edit") },
+              { label: "Revoke", danger: true, onSelect: () => setOpen("revoke") },
+            ]}
+          />
         </div>
-        <span className="muted small">
-          {describeScopes(k.scopes)} · created {when(k.created_at, "")} · last used {when(k.last_used_at, "never")} ·{" "}
-          {k.expires_at ? `${k.expired ? "expired" : "expires"} ${when(k.expires_at, "")}` : "never expires"}
-        </span>
-        {k.conversation_id ? (
-          <Link to={`/assistant/${k.conversation_id}`} className="small">
-            {k.pending_proposals
-              ? `${k.pending_proposals} proposed change${k.pending_proposals === 1 ? "" : "s"} waiting for you`
-              : "See its proposed changes"}
-          </Link>
+        {open === "edit" ? <EditAccess k={k} onDone={() => setOpen(null)} /> : null}
+        {open === "revoke" ? (
+          <ConfirmRow
+            action="Revoke"
+            busy={revoke.isPending}
+            onConfirm={() => revoke.mutate(k.id)}
+            onCancel={() => setOpen(null)}
+          >
+            Apps using this key stop working at once.
+          </ConfirmRow>
         ) : null}
-        {editing ? <EditAccess k={k} onDone={() => setEditing(false)} /> : null}
         {revoke.error ? <Notice>{errorMessage(revoke.error)}</Notice> : null}
       </div>
-      {editing ? null : sure ? (
-        <div className="row">
-          <Button variant="danger" busy={revoke.isPending} onClick={() => revoke.mutate(k.id)}>
-            Revoke
-          </Button>
-          <Button variant="ghost" onClick={() => setSure(false)}>
-            Cancel
-          </Button>
-        </div>
-      ) : (
-        <div className="row">
-          <Button variant="secondary" onClick={() => setEditing(true)} aria-label={`Change access for ${k.name}`}>
-            Change access
-          </Button>
-          <Button variant="secondary" onClick={() => setSure(true)} aria-label={`Revoke ${k.name}`}>
-            Revoke
-          </Button>
-        </div>
-      )}
     </li>
   );
 }
 
-function KeysCard() {
+function Keys() {
   const keys = useApiKeys();
   return (
-    <Card title="Your API keys" description="Revoking a key stops it at once. Changes it already proposed stay in the Assistant for you to decide.">
+    <SettingRow
+      title="Your keys"
+      hint="Revoking a key stops it at once. Changes it already proposed stay in the Assistant for you to decide."
+    >
       {keys.isError ? <Notice>{errorMessage(keys.error)}</Notice> : null}
-      {keys.data && keys.data.length === 0 ? <p className="muted small">No keys yet.</p> : null}
+      {keys.data?.length === 0 ? <p className="muted">No keys yet.</p> : null}
       {keys.data?.length ? (
-        <ul className="session-list" aria-label="API keys">
+        <ul className="rows top" aria-label="API keys">
           {keys.data.map((k) => (
             <KeyRow key={k.id} k={k} />
           ))}
         </ul>
       ) : null}
-    </Card>
+    </SettingRow>
   );
 }
