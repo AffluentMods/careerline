@@ -44,7 +44,7 @@ Alert emails in a layout CareerLine doesn't recognize are skipped and counted, a
 
 The mailbox is opened read-only over TLS: nothing is marked read, moved, or deleted, and only messages from those sites' alert senders from the last week are read. Each job's link is cleaned of tracking codes. Alert emails only carry a title, company, and location, so paste the full description into a job (or open it from another source) for a better fit score.
 
-**Filters** (Jobs, Search setup, Filters) decide what's a match: places and a radius, remote/hybrid/on-site, minimum and target pay (hourly; yearly pay is divided by 2,080), shifts, clearance, words to require or exclude, and companies to prefer or hide. Postings that fail a filter go to **Filtered out** with the reason; nothing is deleted.
+**Filters** (Jobs, Search setup, Filters) decide what's a match: cities, how far from home (enter your ZIP code and miles; the ZIP is looked up in a list that comes with CareerLine, not sent to another service), remote/hybrid/on-site, minimum and target pay (hourly; yearly pay is divided by 2,080), shifts, clearance, words to require or exclude, and companies to prefer or hide. Postings that fail a filter go to **Filtered out** with the reason; nothing is deleted.
 
 **Add a job** you found elsewhere: paste a link (read once, if the site allows it) or paste the text.
 

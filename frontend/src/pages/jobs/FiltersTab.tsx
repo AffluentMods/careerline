@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { CheckIcon, CloseIcon } from "../../components/icons";
 import { Button, Field, FullPageLoader, Notice, SelectField, SettingRow, Switch } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import { CLEARANCE_LABEL, SHIFT_OPTIONS, splitList, useDiscoveryMutations, useFilters, type Filters } from "../../lib/discovery";
 import { centsToInput, parseMoney } from "../../lib/tracker";
+import { findZip, zipAt } from "../../lib/zips";
 import { SetupHead } from "./SetupHead";
 
 export function FiltersTab() {
@@ -39,12 +40,34 @@ function FiltersForm({ initial }: { initial: Filters }) {
     blocked: initial.blocked_companies.join(", "),
     minPay: centsToInput(initial.min_hourly_cents),
     target: centsToInput(initial.target_hourly_cents),
+    zip: "",
     lat: initial.home_lat?.toString() ?? "",
     lon: initial.home_lon?.toString() ?? "",
     radius: initial.radius_miles?.toString() ?? "",
   });
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+
+  // Only the point is saved, so work out which ZIP code it was. A point typed by hand shows under Advanced.
+  const { home_lat, home_lon } = initial;
+  useEffect(() => {
+    if (home_lat === null || home_lon === null) return;
+    let gone = false;
+    zipAt({ lat: home_lat, lon: home_lon })
+      .catch(() => null)
+      .then((zip) => {
+        if (gone) return;
+        if (!zip) return setAdvanced(true);
+        // Leave it alone if home was edited while the list loaded.
+        setText((cur) =>
+          cur.zip || cur.lat !== String(home_lat) || cur.lon !== String(home_lon) ? cur : { ...cur, zip },
+        );
+      });
+    return () => {
+      gone = true;
+    };
+  }, [home_lat, home_lon]);
 
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => {
     setSaved(false);
@@ -53,6 +76,12 @@ function FiltersForm({ initial }: { initial: Filters }) {
   const setT = (k: keyof typeof text) => (v: string) => {
     setSaved(false);
     setText((cur) => ({ ...cur, [k]: v }));
+  };
+
+  /** The ZIP code and the coordinates are two ways to say the same thing, so changing one clears the other. */
+  const setHome = (change: Partial<Record<"zip" | "lat" | "lon", string>>) => {
+    setSaved(false);
+    setText((cur) => ("zip" in change ? { ...cur, lat: "", lon: "", ...change } : { ...cur, zip: "", ...change }));
   };
 
   function cycleShift(value: string) {
@@ -81,12 +110,19 @@ function FiltersForm({ initial }: { initial: Filters }) {
     const target = parseMoney(text.target);
     if (Number.isNaN(minPay) || Number.isNaN(target)) return setError("Pay must be a number, like 50 or 52.50.");
     const num = (v: string) => (v.trim() === "" ? null : Number(v));
-    const lat = num(text.lat);
-    const lon = num(text.lon);
+    let lat = num(text.lat);
+    let lon = num(text.lon);
     const radius = num(text.radius);
     if ([lat, lon, radius].some((n) => n !== null && Number.isNaN(n))) return setError("Coordinates and radius must be numbers.");
+    if ((lat === null) !== (lon === null)) return setError("Enter both the latitude and the longitude, or neither.");
     setError(null);
     try {
+      if (text.zip.trim()) {
+        const home = await findZip(text.zip);
+        if (!home) return setError("That ZIP code isn't in the list. Try one nearby, or enter coordinates under Advanced.");
+        ({ lat, lon } = home);
+        setText((cur) => ({ ...cur, lat: String(home.lat), lon: String(home.lon) }));
+      }
       await m.saveFilters.mutateAsync({
         ...f,
         locations: splitList(text.locations),
@@ -140,34 +176,47 @@ function FiltersForm({ initial }: { initial: Filters }) {
               </button>
             ))}
           </div>
-          <Field
-            label="Cities or regions"
-            placeholder="Tukwila, Seattle"
-            value={text.locations}
-            onChange={(e) => setT("locations")(e.target.value)}
-          />
-          <details open={Boolean(initial.home_lat || initial.home_lon || initial.radius_miles)}>
-            <summary>Advanced: distance from home</summary>
+          <div className="where-grid">
+            <Field
+              label="Cities or regions"
+              placeholder="Tukwila, Seattle"
+              value={text.locations}
+              onChange={(e) => setT("locations")(e.target.value)}
+            />
+            <Field
+              label="Home ZIP code"
+              inputMode="numeric"
+              autoComplete="postal-code"
+              maxLength={10}
+              placeholder="98188"
+              value={text.zip}
+              onChange={(e) => setHome({ zip: e.target.value })}
+            />
+            <Field
+              label="Miles"
+              inputMode="numeric"
+              placeholder="Any"
+              value={text.radius}
+              onChange={(e) => setT("radius")(e.target.value)}
+            />
+          </div>
+          <p className="muted small">
+            Miles are measured from home when a job gives its exact spot. Other jobs go by your cities or regions.
+          </p>
+          <details open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
+            <summary>Advanced: use coordinates instead</summary>
             <div className="form-grid details-body">
               <Field
                 label="Home latitude"
                 inputMode="decimal"
                 value={text.lat}
-                onChange={(e) => setT("lat")(e.target.value)}
+                onChange={(e) => setHome({ lat: e.target.value })}
               />
               <Field
                 label="Home longitude"
                 inputMode="decimal"
                 value={text.lon}
-                onChange={(e) => setT("lon")(e.target.value)}
-              />
-              <Field
-                label="Miles"
-                inputMode="numeric"
-                placeholder="Any"
-                value={text.radius}
-                hint="Used when a posting includes coordinates"
-                onChange={(e) => setT("radius")(e.target.value)}
+                onChange={(e) => setHome({ lon: e.target.value })}
               />
             </div>
           </details>

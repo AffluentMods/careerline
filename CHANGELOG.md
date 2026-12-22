@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - **Interview prep** shows the questions beside the story that fits each one. A prep can now be deleted.
   - **Insights** leads with a sentence about your real numbers. **Guide** shows one step at a time.
   - **Settings** has a section list. API keys are created with one of three levels: Read only, Suggest changes, or Full access. Existing keys with another mix keep it.
+- **Your ZIP code sets home** in Filters, so you no longer look up coordinates. The list of U.S. ZIP codes comes with CareerLine (public domain, from the Census Bureau) and the lookup happens in your browser. Coordinates still work under Advanced.
 - Search (Ctrl+K) also finds jobs, applications, reminders, and contacts.
 - Dates and pay read the same everywhere ("Thursday, 1:30 PM", "$46 to $54 an hour").
 - The Workday source says what it can see: a Workday sitemap lists the employer's 100 newest jobs, so it catches new postings as they appear, not every opening.

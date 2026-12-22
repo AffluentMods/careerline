@@ -7,3 +7,6 @@ This product is an original work. It is not derived from, and contains no code,
 prompts, text, schemas, or assets from, any AGPL, GPL, or Commons Clause project.
 Third-party dependencies are used under their own permissive licenses
 (MIT, BSD, Apache-2.0, ISC, MPL-2.0, and similar); see each package's metadata.
+
+ZIP code locations (frontend/public/zips.txt) are from the U.S. Census Bureau's
+2025 ZIP Code Tabulation Areas gazetteer, a public domain work of the U.S. government.
