@@ -264,13 +264,14 @@ describe("today", () => {
     });
     renderAt("/", <Route path="/" element={<OverviewPage />} />);
 
-    expect(await screen.findByText("Hi, Jordan")).toBeInTheDocument();
+    expect(await screen.findByText(/Good (morning|afternoon|evening), Jordan/)).toBeInTheDocument();
     const setup = await screen.findByRole("region", { name: "Set up" });
     expect(within(setup).getByText(/Set up: 2 of 4 done/)).toBeInTheDocument();
     expect(within(setup).getByRole("link", { name: "Add sources" })).toHaveAttribute("href", "/jobs/sources");
     const match = await screen.findByRole("link", { name: /Data Analyst/ });
     expect(match).toHaveAttribute("href", "/jobs/postings/p1");
-    expect(match).toHaveTextContent("Contoso · Remote · $90k");
+    expect(match).toHaveTextContent(/Contoso/);
+    expect(match).toHaveTextContent(/Remote · \$90k/);
   });
 });
 
@@ -357,7 +358,7 @@ describe("employer types and score adjustments", () => {
     });
     renderAt("/jobs/employers", <Route path="/jobs/:tab" element={<JobsPage />} />);
     expect(await screen.findByText(/starts from your preferred companies/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Employers" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Employer scoring" })).toHaveAttribute("aria-current", "page");
 
     const publicWeight = screen.getByLabelText("Public employer");
     await userEvent.clear(publicWeight);

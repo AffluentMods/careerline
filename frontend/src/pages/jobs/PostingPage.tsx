@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Button, Card, FullPageLoader, Notice } from "../../components/ui";
+import { ExternalIcon } from "../../components/icons";
+import { Button, FullPageLoader, Notice } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import { useAiMutations, useAiSettings } from "../../lib/ai";
-import { useDiscoveryMutations, usePosting, type PostingDetail } from "../../lib/discovery";
-import { formatDate } from "../../lib/tracker";
-import { signed, type ScoreDetail } from "../../lib/discovery";
-import { FreshnessNote, PayVsTarget, postingFacts, PostingLabels, ScoreBadge } from "./JobsPage";
-import { PostingExtras } from "./PostingExtras";
+import { MODE_LABEL, signed, useDiscoveryMutations, usePosting, type PostingDetail, type ScoreDetail } from "../../lib/discovery";
 import { webHref } from "../../lib/links";
+import { formatDate, formatPay } from "../../lib/tracker";
+import { FreshnessNote, PostingLabels, ScoreBadge } from "./JobsPage";
+import { PostingExtras } from "./PostingExtras";
 
 export function PostingPage() {
   const { id = "" } = useParams();
@@ -18,7 +18,7 @@ export function PostingPage() {
     return (
       <div className="page">
         <Notice>{errorMessage(posting.error)}</Notice>
-        <Link to="/jobs/matches">Back to jobs</Link>
+        <Link to="/jobs/matches">Back to matches</Link>
       </div>
     );
   }
@@ -32,11 +32,29 @@ function PostingView({ p }: { p: PostingDetail }) {
   const aiOn = Boolean(aiSettings.data && aiSettings.data.provider !== "none");
   const navigate = useNavigate();
   const sd = p.score_detail;
+  const reqCount = sd ? sd.matched.length + sd.gaps.length : 0;
+
+  const payText = formatPay(p) || "No pay posted";
+  const targetText =
+    p.filter.pay_vs_target === "above"
+      ? "Above your target"
+      : p.filter.pay_vs_target === "within"
+        ? "Around your target"
+        : p.filter.pay_vs_target === "below"
+          ? "Below your target"
+          : "-";
+  const modeLabel = p.work_mode ? MODE_LABEL[p.work_mode] : "";
+  const whereText =
+    p.location && modeLabel && p.location.trim().toLowerCase() === modeLabel.toLowerCase()
+      ? p.location.trim()
+      : [p.location.trim(), modeLabel].filter(Boolean).join(", ") || "Not stated";
+
   const scoreActions = (
-    <div className="row">
+    <div className="row" style={{ marginTop: 12 }}>
       {aiOn ? (
         <Button
           variant="secondary"
+          size="sm"
           busy={ai.score.isPending && ai.score.variables?.method === "ai"}
           onClick={() => ai.score.mutate({ postingId: p.id, method: "ai" })}
         >
@@ -44,37 +62,52 @@ function PostingView({ p }: { p: PostingDetail }) {
         </Button>
       ) : null}
       <Button
-        variant={aiOn ? "ghost" : "secondary"}
+        variant="ghost"
+        size="sm"
         busy={ai.score.isPending && ai.score.variables?.method === "rules"}
         onClick={() => ai.score.mutate({ postingId: p.id, method: "rules" })}
       >
-        {sd ? "Rescore by keywords" : "Score by keywords"}
+        Score again
       </Button>
     </div>
   );
 
   return (
     <div className="page page-wide">
-      <Link to="/jobs/matches" className="small">
-        ← Jobs
-      </Link>
-      <header className="app-head">
-        <div className="page-head">
-          <div className="entry-title-row">
-            <ScoreBadge score={p.score} />
+      <div style={{ marginBottom: 8 }}>
+        <Link to="/jobs/matches" className="small">
+          Back to matches
+        </Link>
+      </div>
+
+      <header className="page-head-row" style={{ paddingBottom: 20, borderBottom: "1px solid var(--border)" }}>
+        <div className="row" style={{ alignItems: "flex-start", gap: 14 }}>
+          <ScoreBadge score={p.score} />
+          <div>
             <h1>{p.title}</h1>
+            <p className="muted small" style={{ marginTop: 2 }}>
+              {[p.company, p.posted_at ? `posted ${formatDate(p.posted_at.slice(0, 10))}` : ""].filter(Boolean).join(", ")}
+            </p>
+            <PostingLabels labels={p.labels} />
+            <FreshnessNote posting={p} />
           </div>
-          <p className="muted">{postingFacts(p).join(" · ")}</p>
-          <div className="row">
-            <PayVsTarget value={p.filter.pay_vs_target} />
-            {p.filter.preferred ? <span className="badge badge-ok">Preferred company</span> : null}
-            {p.closes_on ? <span className="badge">Closes {formatDate(p.closes_on)}</span> : null}
-            {p.freshness === "closed" ? <span className="badge badge-warn">Closed</span> : null}
-          </div>
-          <PostingLabels labels={p.labels} />
-          <FreshnessNote posting={p} />
         </div>
+
         <div className="row">
+          {p.url ? (
+            <a className="btn btn-ghost" href={webHref(p.url)} target="_blank" rel="noopener noreferrer">
+              <ExternalIcon />
+              Open original
+            </a>
+          ) : null}
+          {p.status !== "tracked" ? (
+            <Button
+              variant="secondary"
+              onClick={() => m.setStatus.mutate({ id: p.id, status: p.status === "saved" ? "new" : "saved" })}
+            >
+              {p.status === "saved" ? "Unsave" : "Save"}
+            </Button>
+          ) : null}
           {p.application_id ? (
             <Button onClick={() => navigate(`/tracker/applications/${p.application_id}`)}>Open in tracker</Button>
           ) : (
@@ -88,109 +121,128 @@ function PostingView({ p }: { p: PostingDetail }) {
               Track this job
             </Button>
           )}
-          {p.status !== "tracked" ? (
-            <Button
-              variant="secondary"
-              onClick={() => m.setStatus.mutate({ id: p.id, status: p.status === "saved" ? "new" : "saved" })}
-            >
-              {p.status === "saved" ? "Unsave" : "Save"}
-            </Button>
-          ) : null}
-          {p.url ? (
-            <a className="btn btn-ghost" href={webHref(p.url)} target="_blank" rel="noopener noreferrer">
-              Open posting
-            </a>
-          ) : null}
         </div>
       </header>
 
       {!p.filter.passed ? (
-        <Notice tone="info">
-          <strong>Filtered out:</strong> {p.filter.reasons.join(" ")}
-        </Notice>
+        <div style={{ marginTop: 18 }}>
+          <Notice tone="info">
+            <strong>Filtered out:</strong> {p.filter.reasons.join(" ")}
+          </Notice>
+        </div>
       ) : null}
 
-      <div className="app-grid">
-        <div className="stack">
-          {sd ? (
-            <Card
-              title={`Fit: ${sd.score}/100`}
-              description={
-                sd.method === "ai"
-                  ? `Scored by ${sd.model} against your verified vault.`
-                  : "Keyword match against your verified vault (turn on an AI provider for a deeper read)."
-              }
-            >
-              {sd.stale ? <Notice tone="info">Your vault changed since this was scored. It will be rescored shortly.</Notice> : null}
-              {sd.summary ? <p>{sd.summary}</p> : null}
-              <ScoreBreakdown sd={sd} />
-              {sd.matched.length ? (
-                <div className="stack-sm">
-                  <h3 className="section-title">Matched</h3>
-                  <ul className="reason-list ok">
+      <div className="today-grid" style={{ marginTop: 24 }}>
+        <div className="today-main">
+          <div className="jobs-meta-strip" style={{ marginTop: 0, borderTop: "none", paddingTop: 0 }}>
+            <div>
+              <div className="muted small">Pay</div>
+              <div className="meta-val">{payText}</div>
+            </div>
+            <div>
+              <div className="muted small">Against your target</div>
+              <div className="meta-val">{targetText}</div>
+            </div>
+            <div>
+              <div className="muted small">Where</div>
+              <div className="meta-val">{whereText}</div>
+            </div>
+          </div>
+
+          <section className="jobs-detail-sec">
+            <h2>Description</h2>
+            <pre className="plain-text posting-description" style={{ marginTop: 10 }}>
+              {p.description || "No description was provided."}
+            </pre>
+          </section>
+
+          <section className="jobs-detail-sec">
+            <h2>{sd ? `Why ${sd.score}` : "Fit"}</h2>
+            {sd ? (
+              <>
+                {sd.stale ? <Notice tone="info">Your vault changed since this was scored. It will be rescored shortly.</Notice> : null}
+                {reqCount === 1 ? (
+                  <p className="muted small" style={{ marginTop: 6 }}>
+                    Only 1 requirement was found in this posting, so read it yourself too.
+                  </p>
+                ) : null}
+                {sd.summary ? <p style={{ marginTop: 8 }}>{sd.summary}</p> : null}
+                <ScoreBreakdown sd={sd} />
+                {sd.matched.length > 0 ? (
+                  <div className="proof-grid" style={{ marginTop: 14 }}>
+                    <div className="muted small">They ask for</div>
+                    <div />
+                    <div className="muted small">Your proof</div>
                     {sd.matched.map((item, i) => (
-                      <li key={i}>
-                        {item.requirement}
-                        {item.evidence.length ? <span className="muted small"> - {item.evidence.join("; ")}</span> : null}
-                      </li>
+                      <div key={i} className="proof-row">
+                        <div>{item.requirement}</div>
+                        <div className="proof-line" aria-hidden="true" />
+                        <div>{item.evidence.length ? item.evidence.join("; ") : "Matched in verified vault"}</div>
+                      </div>
                     ))}
-                  </ul>
-                </div>
-              ) : null}
-              {sd.gaps.length ? (
-                <div className="stack-sm">
-                  <h3 className="section-title">Gaps</h3>
-                  <ul className="reason-list gap">
-                    {sd.gaps.map((g, i) => (
-                      <li key={i}>{g}</li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-              {scoreActions}
-              {ai.score.error ? <Notice>{errorMessage(ai.score.error)}</Notice> : null}
-              {sd.red_flags.length ? (
-                <div className="stack-sm">
-                  <h3 className="section-title">Red flags</h3>
-                  <ul className="reason-list flag">
-                    {sd.red_flags.map((g, i) => (
-                      <li key={i}>{g}</li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </Card>
-          ) : (
-            <Card title="Fit" description="Not scored yet. Scores use only your verified vault facts.">
-              {scoreActions}
-              {ai.score.error ? <Notice>{errorMessage(ai.score.error)}</Notice> : null}
-            </Card>
-          )}
-          <Card title="Description" description="As posted. Shown as plain text.">
-            <pre className="plain-text posting-description">{p.description || "No description was provided."}</pre>
-          </Card>
-        </div>
-        <div className="stack">
-          <PostingExtras posting={p} />
-          {p.sightings.length ? (
-            <Card title="Seen on">
-              <ul className="files">
+                  </div>
+                ) : null}
+                {sd.gaps.length > 0 ? (
+                  <div style={{ marginTop: 14 }}>
+                    <h3 className="section-title">Gaps</h3>
+                    <ul className="reason-list gap">
+                      {sd.gaps.map((g, i) => (
+                        <li key={i}>{g}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {sd.red_flags.length > 0 ? (
+                  <div style={{ marginTop: 14 }}>
+                    <h3 className="section-title">Red flags</h3>
+                    <ul className="reason-list flag">
+                      {sd.red_flags.map((g, i) => (
+                        <li key={i}>{g}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {scoreActions}
+                {ai.score.error ? <Notice>{errorMessage(ai.score.error)}</Notice> : null}
+              </>
+            ) : (
+              <>
+                <p className="muted small" style={{ marginTop: 6 }}>
+                  Not scored yet. Scores use only your verified vault facts.
+                </p>
+                {scoreActions}
+                {ai.score.error ? <Notice>{errorMessage(ai.score.error)}</Notice> : null}
+              </>
+            )}
+          </section>
+
+          {p.sightings.length > 0 ? (
+            <section className="jobs-detail-sec">
+              <h3>Seen on</h3>
+              <ul className="rows-list" style={{ marginTop: 8 }}>
                 {p.sightings.map((s, i) => (
-                  <li key={i} className="file">
+                  <li key={i} className="row-between">
                     {s.url ? (
                       <a href={webHref(s.url)} target="_blank" rel="noopener noreferrer">
                         {s.source_label || "Link"}
                       </a>
                     ) : (
-                      s.source_label
+                      <span>{s.source_label}</span>
                     )}
-                    <span className="muted small"> {new Date(s.seen_at).toLocaleDateString()}</span>
+                    <span className="muted small">{new Date(s.seen_at).toLocaleDateString()}</span>
                   </li>
                 ))}
               </ul>
-            </Card>
+            </section>
           ) : null}
         </div>
+
+        <aside className="today-rail">
+          <div className="panel-box stack">
+            <h2>Get ready to apply</h2>
+            <PostingExtras posting={p} />
+          </div>
+        </aside>
       </div>
     </div>
   );
@@ -200,7 +252,7 @@ function PostingView({ p }: { p: PostingDetail }) {
 function ScoreBreakdown({ sd }: { sd: ScoreDetail }) {
   if (!sd.adjustments?.length) return null;
   return (
-    <div className="stack-sm">
+    <div className="stack-sm" style={{ marginTop: 14 }}>
       <h3 className="section-title">How the score adds up</h3>
       <table className="score-breakdown">
         <tbody>
@@ -215,7 +267,10 @@ function ScoreBreakdown({ sd }: { sd: ScoreDetail }) {
             </tr>
           ))}
           <tr className="score-total">
-            <th scope="row">Score{sd.base_score + sd.adjustments.reduce((n, a) => n + a.points, 0) !== sd.score ? " (kept between 0 and 100)" : ""}</th>
+            <th scope="row">
+              Score
+              {sd.base_score + sd.adjustments.reduce((n, a) => n + a.points, 0) !== sd.score ? " (kept between 0 and 100)" : ""}
+            </th>
             <td>{sd.score}</td>
           </tr>
         </tbody>

@@ -173,3 +173,86 @@ export function FullPageLoader() {
     </div>
   );
 }
+
+export function fitWord(score: number): string {
+  if (score >= 80) return "Strong";
+  if (score >= 60) return "Possible";
+  return "Weak";
+}
+
+export function fitClass(score: number): string {
+  if (score >= 80) return "fit fit-s";
+  if (score >= 60) return "fit fit-p";
+  return "fit fit-w";
+}
+
+export function FitBadge({
+  score,
+  title,
+  ariaLabel,
+}: {
+  score: number | null | undefined;
+  title?: string;
+  ariaLabel?: string;
+}) {
+  if (score === null || score === undefined) {
+    return (
+      <span className="fit fit-w" aria-label="Not scored">
+        <span className="fit-n">-</span>
+        <span className="fit-w-label">New</span>
+      </span>
+    );
+  }
+  const word = fitWord(score);
+  return (
+    <span
+      className={fitClass(score)}
+      title={title}
+      aria-label={ariaLabel ?? `Fit score ${score} out of 100`}
+    >
+      <span className="fit-n">{score}</span>
+      <span className="fit-w-label">{word}</span>
+    </span>
+  );
+}
+
+export function SlideDrawer({
+  open,
+  title,
+  subtitle,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="drawer-scrim"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <div className="drawer-panel" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="drawer-head">
+          <div>
+            <h2>{title}</h2>
+            {subtitle ? <p className="muted small" style={{ marginTop: 4 }}>{subtitle}</p> : null}
+          </div>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <div className="drawer-body">{children}</div>
+      </div>
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
-import { Button, Checkbox, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
+import { PlusIcon } from "../../components/icons";
+import { Button, Checkbox, Field, FullPageLoader, Notice, SelectField, SlideDrawer } from "../../components/ui";
 import { errorMessage, fieldErrors } from "../../lib/api";
 import {
   ADAPTER_GROUPS,
@@ -136,7 +137,6 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
     e.preventDefault();
     setError(null);
     const secretPayload = toPayload(adapter.secret_fields, secret);
-    // A new source still named after its type takes the company name, if one was given.
     const company = typeof config.company === "string" ? config.company.trim() : "";
     const body: Record<string, unknown> = {
       name: !source && name.trim() === adapter.label && company ? company.slice(0, 100) : name.trim(),
@@ -211,7 +211,7 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
 }
 
 function statusText(s: Source): string {
-  if (s.pending) return "Fetching…";
+  if (s.pending) return "Fetching...";
   if (!s.enabled) return "Off";
   if (s.last_status === "never") return "Not fetched yet";
   const when = s.last_run_at ? new Date(s.last_run_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
@@ -219,63 +219,85 @@ function statusText(s: Source): string {
   return `${s.last_found} found, ${s.last_new} new · ${when}`;
 }
 
-function SourceRow({ source, adapter }: { source: Source; adapter?: Adapter }) {
+function SourceTableRow({ source, adapter }: { source: Source; adapter?: Adapter }) {
   const m = useDiscoveryMutations();
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
+
   if (mode === "edit" && adapter) {
     return (
-      <li className="entry entry-editing">
-        <SourceForm adapter={adapter} source={source} onDone={() => setMode("view")} />
-      </li>
+      <tr>
+        <td colSpan={5} style={{ padding: "18px 0" }}>
+          <SourceForm adapter={adapter} source={source} onDone={() => setMode("view")} />
+        </td>
+      </tr>
     );
   }
+
   return (
-    <li className="entry">
-      <div className="entry-main">
-        <div className="entry-text">
-          <div className="entry-title-row">
-            <span className="kind-tag">{source.label}</span>
-            <span className="entry-title">{source.name}</span>
-            {source.last_status === "error" ? <span className="badge badge-warn">Error</span> : null}
-          </div>
-          <p className="muted small" aria-live="polite">
+    <>
+      <tr>
+        <td>
+          <div className="row-title">{source.name}</div>
+          {source.last_status === "error" && source.last_error ? (
+            <div className="small text-danger">{source.last_error}</div>
+          ) : source.last_status === "ok" && source.last_error ? (
+            <div className="muted small">{source.last_error}</div>
+          ) : null}
+        </td>
+        <td className="muted">{source.label}</td>
+        <td>
+          <span className={`badge${source.last_status === "error" ? " badge-warn" : ""}`} aria-live="polite">
             {statusText(source)}
-          </p>
-          {source.last_status === "error" && source.last_error ? <p className="small text-danger">{source.last_error}</p> : null}
-          {source.last_status === "ok" && source.last_error ? <p className="muted small">{source.last_error}</p> : null}
-        </div>
-        <div className="entry-actions">
-          <Button
-            variant="ghost"
-            disabled={!source.enabled || source.pending}
-            busy={m.runSource.isPending && m.runSource.variables === source.id}
-            onClick={() => m.runSource.mutate(source.id)}
+          </span>
+        </td>
+        <td>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={source.enabled}
+            aria-label={`${source.enabled ? "Turn off" : "Turn on"} ${source.name}`}
+            className={`toggle-sw${source.enabled ? " is-on" : ""}`}
+            onClick={() => m.updateSource.mutate({ id: source.id, body: { enabled: !source.enabled } })}
           >
-            Fetch now
-          </Button>
-          <Button variant="ghost" onClick={() => m.updateSource.mutate({ id: source.id, body: { enabled: !source.enabled } })}>
-            {source.enabled ? "Turn off" : "Turn on"}
-          </Button>
-          <Button variant="ghost" onClick={() => setMode("edit")}>
-            Edit
-          </Button>
-          <Button variant="ghost" onClick={() => setMode("delete")}>
-            Delete
-          </Button>
-        </div>
-      </div>
+            <span className="toggle-thumb" />
+          </button>
+        </td>
+        <td className="cell-action">
+          <div className="row" style={{ justifyContent: "flex-end", gap: 4, flexWrap: "nowrap" }}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!source.enabled || source.pending}
+              busy={m.runSource.isPending && m.runSource.variables === source.id}
+              onClick={() => m.runSource.mutate(source.id)}
+            >
+              Fetch now
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setMode("edit")}>
+              Edit
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setMode("delete")}>
+              Delete
+            </Button>
+          </div>
+        </td>
+      </tr>
       {mode === "delete" ? (
-        <div className="confirm-row">
-          <span className="small">Delete this source? Jobs it already found stay.</span>
-          <Button variant="danger" onClick={() => m.deleteSource.mutate(source.id)}>
-            Delete
-          </Button>
-          <Button variant="ghost" onClick={() => setMode("view")}>
-            Keep
-          </Button>
-        </div>
+        <tr>
+          <td colSpan={5}>
+            <div className="confirm-row">
+              <span className="small">Delete this source? Jobs it already found stay.</span>
+              <Button variant="danger" size="sm" onClick={() => m.deleteSource.mutate(source.id)}>
+                Delete
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setMode("view")}>
+                Keep
+              </Button>
+            </div>
+          </td>
+        </tr>
       ) : null}
-    </li>
+    </>
   );
 }
 
@@ -283,45 +305,205 @@ export function SourcesTab() {
   const sources = useSources();
   const adapters = useAdapters();
   const [adding, setAdding] = useState<string>("");
-  // null until the user chooses: the picker opens by itself while there are no sources.
-  const [picking, setPicking] = useState<boolean | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [search, setSearch] = useState("");
+
   if (sources.isPending || adapters.isPending) return <FullPageLoader />;
   if (sources.isError) return <Notice>{errorMessage(sources.error)}</Notice>;
   if (adapters.isError) return <Notice>{errorMessage(adapters.error)}</Notice>;
+
   const byKind = new Map(adapters.data.map((a) => [a.kind, a]));
   const chosen = byKind.get(adding);
 
+  // When no sources exist yet, show the grouped picker inline (matches first-run flow and tests).
+  if (sources.data.length === 0) {
+    return (
+      <section className="stack" aria-label="Sources">
+        {chosen ? (
+          <div className="card">
+            <h2>New source: {chosen.label}</h2>
+            <SourceForm
+              adapter={chosen}
+              onDone={() => {
+                setAdding("");
+              }}
+            />
+          </div>
+        ) : (
+          <SourcePicker adapters={adapters.data} onPick={setAdding} />
+        )}
+        <p className="muted small">
+          CareerLine only uses official APIs, public feeds and your own alert emails. It never scrapes sites that forbid it.
+        </p>
+      </section>
+    );
+  }
+
+  const existingKinds = new Set(sources.data.map((s) => s.kind));
+  const suggestions = adapters.data
+    .filter((a) => !existingKinds.has(a.kind))
+    .filter((a) => ["email_alerts", "usajobs", "greenhouse", "lever", "ashby"].includes(a.kind))
+    .slice(0, 3);
+
+  const needle = search.trim().toLowerCase();
+  const filteredAdapters = needle
+    ? adapters.data.filter((a) => `${a.label} ${a.description} ${a.group}`.toLowerCase().includes(needle))
+    : adapters.data;
+
   return (
     <section className="stack" aria-label="Sources">
-      {sources.data.length ? (
-        <ul className="entry-list" aria-label="Your sources">
-          {sources.data.map((s) => (
-            <SourceRow key={s.id} source={s} adapter={byKind.get(s.kind)} />
-          ))}
-        </ul>
+      <div className="row-between">
+        <div />
+        <Button
+          variant="primary"
+          onClick={() => {
+            setAdding("");
+            setDrawerOpen(true);
+          }}
+        >
+          <PlusIcon />
+          Add a source
+        </Button>
+      </div>
+
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col">Type</th>
+              <th scope="col">Status</th>
+              <th scope="col">On</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {sources.data.map((s) => (
+              <SourceTableRow key={s.id} source={s} adapter={byKind.get(s.kind)} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {suggestions.length > 0 ? (
+        <section style={{ marginTop: 12 }}>
+          <h2 style={{ marginBottom: 8 }}>Good ones to add next</h2>
+          <ul className="rows-list">
+            {suggestions.map((a) => (
+              <li key={a.kind} className="row-between" style={{ gap: 16 }}>
+                <div>
+                  <div className="row-title">{a.label}</div>
+                  <div className="muted small">{a.description}</div>
+                </div>
+                <div className="row">
+                  <span className="muted small">
+                    {a.secret_fields.length
+                      ? a.group === "inbox"
+                        ? "Needs an app password"
+                        : "Needs a free key"
+                      : "No key needed"}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setAdding(a.kind);
+                      setDrawerOpen(true);
+                    }}
+                  >
+                    Set up
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
-      {chosen ? (
-        <div className="card">
-          <h2>New source: {chosen.label}</h2>
+
+      <p className="muted small">
+        CareerLine only uses official APIs, public feeds and your own alert emails. It never scrapes sites that forbid it.
+      </p>
+
+      <SlideDrawer
+        open={drawerOpen}
+        title={chosen ? `Set up ${chosen.label}` : "Where should CareerLine look?"}
+        onClose={() => {
+          setDrawerOpen(false);
+          setAdding("");
+        }}
+      >
+        {chosen ? (
           <SourceForm
             adapter={chosen}
             onDone={() => {
               setAdding("");
-              setPicking(false);
+              setDrawerOpen(false);
             }}
           />
-        </div>
-      ) : (picking ?? sources.data.length === 0) ? (
-        <SourcePicker adapters={adapters.data} onPick={setAdding} onCancel={sources.data.length ? () => setPicking(false) : undefined} />
-      ) : (
-        <div>
-          <Button onClick={() => setPicking(true)}>Add a source</Button>
-        </div>
-      )}
-      <p className="muted small">
-        Sources run in the background on their schedule, using each site&apos;s official API, public feed, or the alert emails it
-        sends you. CareerLine never scrapes sites that forbid it.
-      </p>
+        ) : (
+          <div className="stack">
+            {byKind.has("email_alerts") ? (
+              <div className="next-box row-between" style={{ padding: 16, gap: 12 }}>
+                <div>
+                  <div className="row-title">Start with job alert emails</div>
+                  <p className="small">
+                    Covers LinkedIn, Indeed, GovernmentJobs, Workday, USAJOBS and more. Your mailbox is only read, never changed.
+                  </p>
+                </div>
+                <Button variant="primary" size="sm" onClick={() => setAdding("email_alerts")}>
+                  Set up
+                </Button>
+              </div>
+            ) : null}
+
+            <input
+              type="search"
+              placeholder="Find a source or a company"
+              aria-label="Find a source or a company"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+
+            {ADAPTER_GROUPS.filter((g) => g.group !== "inbox" || needle).map((g) => {
+              const items = filteredAdapters.filter((a) => a.group === g.group);
+              if (!items.length) return null;
+              return (
+                <div key={g.group} className="stack-sm">
+                  <h3 className="muted small" style={{ textTransform: "none", letterSpacing: 0 }}>
+                    {g.title}
+                  </h3>
+                  <ul className="rows-list">
+                    {items.map((a) => (
+                      <li key={a.kind}>
+                        <button
+                          type="button"
+                          className="source-drawer-row"
+                          onClick={() => setAdding(a.kind)}
+                        >
+                          <div>
+                            <div className="row-title">{a.label}</div>
+                            <div className="muted small">{a.description}</div>
+                          </div>
+                          <span className="muted small">
+                            {a.secret_fields.length
+                              ? a.group === "inbox"
+                                ? "App password"
+                                : "Free key"
+                              : "No key"}{" "}
+                            &rsaquo;
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SlideDrawer>
     </section>
   );
 }
@@ -360,7 +542,13 @@ function SourcePicker({
                   <button type="button" className="source-card" onClick={() => onPick(a.kind)}>
                     <span className="source-card-title">{a.label}</span>
                     <span className="muted small">{a.description}</span>
-                    <span className="badge">{a.secret_fields.length ? (a.group === "inbox" ? "Needs an app password" : "Needs a free key") : "No key needed"}</span>
+                    <span className="badge">
+                      {a.secret_fields.length
+                        ? a.group === "inbox"
+                          ? "Needs an app password"
+                          : "Needs a free key"
+                        : "No key needed"}
+                    </span>
                   </button>
                 </li>
               ))}

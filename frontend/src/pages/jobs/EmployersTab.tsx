@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useRef, useState, type FormEvent } from "react";
-import { Button, Card, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
+import { Button, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   DETAIL_WEIGHTS,
@@ -39,12 +39,13 @@ function WeightRow({
   fallback: number;
   onChange: (v: number) => void;
 }) {
-  // What's typed ("-" or "" on the way to a number) is kept as text; only whole numbers
-  // reach the form. The parent remounts this row (key) when it resets the values.
   const [text, setText] = useState(String(value));
+  const pct = Math.min(50, Math.round((Math.abs(value) / 20) * 50));
+  const leftPct = value >= 0 ? 50 : 50 - pct;
+
   return (
-    <li className="weight-row">
-      <div>
+    <li className="weight-row-v2">
+      <div className="weight-meta">
         <label htmlFor={id} className="weight-label">
           {label}
         </label>
@@ -52,6 +53,15 @@ function WeightRow({
           {hint}
           {value !== fallback ? ` Default ${signed(fallback)}.` : ""}
         </p>
+      </div>
+      <div className="weight-bar-track" aria-hidden="true">
+        <span className="weight-bar-zero" />
+        {value !== 0 ? (
+          <span
+            className={`weight-bar-fill${value > 0 ? " is-pos" : " is-neg"}`}
+            style={{ left: `${leftPct}%`, width: `${pct}%` }}
+          />
+        ) : null}
       </div>
       <div className="weight-input">
         <input
@@ -72,7 +82,6 @@ function WeightRow({
           }}
           onBlur={() => setText(String(value))}
         />
-        <span className="muted small">points</span>
       </div>
     </li>
   );
@@ -82,7 +91,6 @@ function WeightRow({
 function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
   const m = useDiscoveryMutations();
   const [weights, setWeights] = useState(initial.weights);
-  // Each row keeps a stable id, so editing a name doesn't remount its input.
   const nextId = useRef(initial.employers.length);
   const [employers, setEmployers] = useState<(EmployerEntry & { id: number })[]>(() =>
     initial.employers.map((e, i) => ({ ...e, id: i })),
@@ -153,181 +161,175 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
 
   return (
     <section className="stack" aria-label="Employers and scoring">
-      <p className="muted">
-        Points added to each job&apos;s fit score. Stable public and regulated employers rank higher, agency contracts
-        lower. Every change is listed on the job&apos;s page.
-      </p>
-
-      <Card
-        title="Employer type"
-        actions={
-          atDefaults ? null : (
-            <button
-              type="button"
-              className="link-btn small"
-              onClick={() => {
-                setWeights({ ...initial.defaults });
-                setResets(resets + 1);
-                changed();
-              }}
-            >
-              Reset all to defaults
-            </button>
-          )
-        }
-      >
-        <ul className="weight-list">
-          {SECTORS.map((s) => (
-            <WeightRow
-              key={`${s.value}-${resets}`}
-              id={`w-${s.value}`}
-              label={s.label}
-              hint={s.hint}
-              value={weights[s.value]}
-              fallback={initial.defaults[s.value]}
-              onChange={(v) => setWeight(s.value, v)}
-            />
-          ))}
-        </ul>
-      </Card>
-
-      <Card title="Job details" description="Found in the posting's text.">
-        <ul className="weight-list">
-          {DETAIL_WEIGHTS.map((d) => (
-            <WeightRow
-              key={`${d.value}-${resets}`}
-              id={`w-${d.value}`}
-              label={d.label}
-              hint={d.hint}
-              value={weights[d.value]}
-              fallback={initial.defaults[d.value]}
-              onChange={(v) => setWeight(d.value, v)}
-            />
-          ))}
-        </ul>
-      </Card>
-
-      <Card
-        title="Your employers"
-        description={`Your list is checked first. Other companies are matched against ${live.builtin_count} known employers, then words in the name ("County", "Credit Union", "Staffing"), then the posting text. Anything else counts as a private company.`}
-      >
-        <div className="stack-sm">
-          {live.seeded && employers.length ? (
-            <Notice tone="info">This list starts from your preferred companies. Check each type, then save to keep it.</Notice>
-          ) : null}
-          {employers.length ? (
-            <div className="table-wrap">
-              <table className="data-table employer-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Employer</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">
-                      <span className="sr-only">Remove</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {employers.map((e, i) => (
-                    <tr key={e.id}>
-                      <td>
-                        <input
-                          aria-label={`Employer name ${i + 1}`}
-                          value={e.name}
-                          maxLength={200}
-                          onChange={(ev) => {
-                            setEmployers(employers.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)));
-                            changed();
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <select
-                          aria-label={`Type of ${e.name || "employer"}`}
-                          value={e.sector}
-                          onChange={(ev) => {
-                            setEmployers(
-                              employers.map((x, j) => (j === i ? { ...x, sector: ev.target.value as Sector } : x)),
-                            );
-                            changed();
-                          }}
-                        >
-                          {SECTORS.map((s) => (
-                            <option key={s.value} value={s.value}>
-                              {s.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="cell-action">
-                        <button
-                          type="button"
-                          className="link-btn small"
-                          aria-label={`Remove ${e.name || "this employer"}`}
-                          onClick={() => {
-                            setEmployers(employers.filter((_, j) => j !== i));
-                            changed();
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      <div className="today-grid">
+        <div className="today-main">
+          <div className="row-between" style={{ marginBottom: 8 }}>
+            <div />
+            <div className="row">
+              {!atDefaults ? (
+                <button
+                  type="button"
+                  className="link-btn small"
+                  onClick={() => {
+                    setWeights({ ...initial.defaults });
+                    setResets(resets + 1);
+                    changed();
+                  }}
+                >
+                  Reset all to defaults
+                </button>
+              ) : null}
+              <Button busy={m.saveScoring.isPending} onClick={save}>
+                Save scoring settings
+              </Button>
             </div>
-          ) : (
-            <p className="muted small">
-              No employers of your own yet. Add the ones you care about, or any the built-in list gets wrong.
-            </p>
-          )}
-          <form className="add-employer" onSubmit={add}>
-            <Field
-              label="Employer name"
-              placeholder="City of Tacoma"
-              maxLength={200}
-              value={newName}
-              onChange={(e) => {
-                setNewName(e.target.value);
-                setAddError("");
-              }}
-            />
-            <SelectField
-              label="Type"
-              value={newSector}
-              placeholder="Guess from the name"
-              options={SECTORS.map((s) => ({ value: s.value, label: s.label }))}
-              onChange={(e) => setNewSector(e.target.value as Sector | "")}
-            />
-            <Button type="submit" variant="secondary" disabled={!newName.trim()} busy={m.classify.isPending && !guess}>
-              Add employer
-            </Button>
-          </form>
-          {addError ? <p className="small text-danger">{addError}</p> : null}
+          </div>
+
+          {m.saveScoring.error ? <Notice>{errorMessage(m.saveScoring.error)}</Notice> : null}
+          {saved ? <Notice tone="success">Saved. Every job&apos;s score now uses these settings.</Notice> : null}
+
+          <ul className="weight-list-v2">
+            {SECTORS.map((s) => (
+              <WeightRow
+                key={`${s.value}-${resets}`}
+                id={`w-${s.value}`}
+                label={s.label}
+                hint={s.hint}
+                value={weights[s.value]}
+                fallback={initial.defaults[s.value]}
+                onChange={(v) => setWeight(s.value, v)}
+              />
+            ))}
+            {DETAIL_WEIGHTS.map((d) => (
+              <WeightRow
+                key={`${d.value}-${resets}`}
+                id={`w-${d.value}`}
+                label={d.label}
+                hint={d.hint}
+                value={weights[d.value]}
+                fallback={initial.defaults[d.value]}
+                onChange={(v) => setWeight(d.value, v)}
+              />
+            ))}
+          </ul>
         </div>
-      </Card>
 
-      <Card title="Check a company" description="See which type a company gets, and why. Uses your list as it was last saved.">
-        <form className="add-employer check-company" onSubmit={runCheck}>
-          <Field label="Company name" value={check} maxLength={200} onChange={(e) => setCheck(e.target.value)} />
-          <Button type="submit" variant="secondary" disabled={!check.trim()}>
-            Check
-          </Button>
-        </form>
-        {guess ? (
-          <p className="small" role="status">
-            <strong>{guess.name}</strong>: {sectorLabel(guess.sector)}, {guess.why}.
-          </p>
-        ) : null}
-      </Card>
+        <aside className="today-rail">
+          <div className="panel-box stack">
+            <section className="stack-sm">
+              <h3>Check a company</h3>
+              <p className="muted small">See which type it gets, and why.</p>
+              <form className="stack-sm" onSubmit={runCheck}>
+                <Field label="Company name" value={check} maxLength={200} onChange={(e) => setCheck(e.target.value)} />
+                <Button type="submit" variant="secondary" disabled={!check.trim()}>
+                  Check
+                </Button>
+              </form>
+              {guess ? (
+                <p className="small" role="status">
+                  <strong>{guess.name}</strong>: {sectorLabel(guess.sector)}, {guess.why}.
+                </p>
+              ) : null}
+            </section>
 
-      {m.saveScoring.error ? <Notice>{errorMessage(m.saveScoring.error)}</Notice> : null}
-      {saved ? <Notice tone="success">Saved. Every job&apos;s score now uses these settings.</Notice> : null}
-      <div>
-        <Button busy={m.saveScoring.isPending} onClick={save}>
-          Save scoring settings
-        </Button>
+            <section className="stack-sm" style={{ paddingTop: 18, borderTop: "1px solid var(--border)" }}>
+              <h3>Your own list</h3>
+              <p className="muted small">
+                Checked before the {live.builtin_count} employers CareerLine knows.
+              </p>
+              {live.seeded && employers.length ? (
+                <Notice tone="info">This list starts from your preferred companies. Check each type, then save to keep it.</Notice>
+              ) : null}
+              {employers.length ? (
+                <div className="table-wrap">
+                  <table className="data-table employer-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Employer</th>
+                        <th scope="col">Type</th>
+                        <th scope="col">
+                          <span className="sr-only">Remove</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {employers.map((e, i) => (
+                        <tr key={e.id}>
+                          <td>
+                            <input
+                              aria-label={`Employer name ${i + 1}`}
+                              value={e.name}
+                              maxLength={200}
+                              onChange={(ev) => {
+                                setEmployers(employers.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)));
+                                changed();
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <select
+                              aria-label={`Type of ${e.name || "employer"}`}
+                              value={e.sector}
+                              onChange={(ev) => {
+                                setEmployers(
+                                  employers.map((x, j) => (j === i ? { ...x, sector: ev.target.value as Sector } : x)),
+                                );
+                                changed();
+                              }}
+                            >
+                              {SECTORS.map((s) => (
+                                <option key={s.value} value={s.value}>
+                                  {s.label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="cell-action">
+                            <button
+                              type="button"
+                              className="link-btn small"
+                              aria-label={`Remove ${e.name || "this employer"}`}
+                              onClick={() => {
+                                setEmployers(employers.filter((_, j) => j !== i));
+                                changed();
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              <form className="stack-sm" onSubmit={add}>
+                <Field
+                  label="Employer name"
+                  placeholder="City of Tacoma"
+                  maxLength={200}
+                  value={newName}
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    setAddError("");
+                  }}
+                />
+                <SelectField
+                  label="Type"
+                  value={newSector}
+                  placeholder="Guess from the name"
+                  options={SECTORS.map((s) => ({ value: s.value, label: s.label }))}
+                  onChange={(e) => setNewSector(e.target.value as Sector | "")}
+                />
+                <Button type="submit" variant="secondary" disabled={!newName.trim()} busy={m.classify.isPending && !guess}>
+                  Add employer
+                </Button>
+              </form>
+              {addError ? <p className="small text-danger">{addError}</p> : null}
+            </section>
+          </div>
+        </aside>
       </div>
     </section>
   );
