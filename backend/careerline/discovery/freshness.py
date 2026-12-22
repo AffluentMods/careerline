@@ -3,7 +3,8 @@
 you before a closing date.
 
 * Saved and tracked postings are checked every 24 hours; new postings that score at or
-  above your match threshold every 72 hours. Closed postings aren't checked again.
+  above your match threshold every 72 hours. A saved or tracked posting that closed is
+  checked once a day for another week, in case it opens again; after that, never.
 * A posting's page is fetched only where the site's robots.txt allows it. Where it doesn't
   (LinkedIn, Indeed, GovernmentJobs...), the posting is marked "unverified" and never
   fetched; the app shows when it was last seen by a source or alert email instead.
@@ -20,6 +21,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -34,13 +36,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from careerline.ai.models import JobScore
 from careerline.discovery.models import JobPosting, QueuedJob
 from careerline.discovery.normalize import html_to_text
+from careerline.discovery.page_import import blocked_domain, redirect_guard
+from careerline.discovery.service import BOARD_REMOVED, REOPEN_EVERY, mark_closed, reopen
 from careerline.net import FetchError, FetchResult, SafeFetcher, robots_allows
 from careerline.notify import service as notify
 from careerline.notify.jobs import _fetcher as notify_fetcher
 from careerline.notify.jobs import due_day as notify_due_day
 from careerline.notify.models import NotificationSettings
 from careerline.notify.senders import Message
-from careerline.tracker.models import ApplicationEvent
 from careerline.worker import queue
 from careerline.worker.runner import SCHEDULE_HOOKS, PermanentError, WorkerContext, handler
 
@@ -48,8 +51,11 @@ log = logging.getLogger("careerline.freshness")
 
 SAVED_EVERY = timedelta(hours=24)
 NEW_EVERY = timedelta(hours=72)
+# How long a closed posting is still looked at.
+RECHECK_CLOSED = timedelta(days=7)
 DEFAULT_THRESHOLD = 80
 CHECKS_PER_RUN = 40
+RUN_SECONDS = 600
 PAUSE_SECONDS = 1.0  # between page fetches, to be gentle with job sites
 MAX_PAGE_BYTES = 3_000_000
 # Closing reminders go out at the digest hour, or within this many hours after.
@@ -75,6 +81,9 @@ def markers() -> dict[str, list[str]]:
 class Verdict:
     state: str  # open | closed | unverified | unknown (couldn't tell: leave as it was)
     reason: str = ""
+
+
+_LOGIN = re.compile(r"/(?:log-?in|sign-?in|sso|auth|oauth2?|saml|account)(?:[/._-]|$)")
 
 
 def _path(url: str) -> str:
@@ -104,6 +113,8 @@ def judge(url: str, result: FetchResult) -> Verdict:
         query = urlsplit(final).query.lower()
         if any(marker in query for marker in m["redirect_query_markers"]):
             return Verdict("closed", "The job link now redirects to an error page.")
+        if _LOGIN.search(_path(final)):
+            return Verdict("unknown", "The job link asks for a sign-in.")
         token = _job_token(url)
         if _path(final) in m["generic_paths"] or (token and token.lower() not in final.lower()):
             return Verdict("closed", "The job link now redirects to a general careers page.")
@@ -120,21 +131,22 @@ async def check_url(fetcher: SafeFetcher, url: str) -> Verdict:
     """Check one job link, honoring robots.txt for the link (and for where it redirects)."""
     if not url.startswith(("https://", "http://")):
         return Verdict("unknown", "No link to check.")
-    if not await robots_allows(fetcher, url):
+    if blocked_domain(url) or not await robots_allows(fetcher, url):
         return Verdict("unverified", UNVERIFIED_REASON)
     try:
         result = await fetcher.get(
-            url, max_bytes=MAX_PAGE_BYTES, headers={"Accept": "text/html,*/*;q=0.5"}
+            url,
+            max_bytes=MAX_PAGE_BYTES,
+            headers={"Accept": "text/html,*/*;q=0.5"},
+            before_redirect=redirect_guard(fetcher),
         )
     except FetchError as exc:
+        if exc.code in ("robots_disallowed", "site_not_allowed"):
+            # Redirected to a page that doesn't allow checks: it isn't opened.
+            return Verdict("unverified", UNVERIFIED_REASON)
         if exc.code == "too_large":
             return Verdict("open")
         return Verdict("unknown", exc.message)
-    if urlsplit(result.url).netloc != urlsplit(url).netloc and not await robots_allows(
-        fetcher, result.url
-    ):
-        # Redirected to another site that doesn't allow checks: don't use what came back.
-        return Verdict("unverified", UNVERIFIED_REASON)
     return judge(url, result)
 
 
@@ -151,7 +163,15 @@ def _due(user_id: uuid.UUID, now: datetime, threshold: int) -> Any:
     return and_(
         JobPosting.user_id == user_id,
         JobPosting.url != "",
-        or_(JobPosting.freshness.is_(None), JobPosting.freshness != "closed"),
+        or_(
+            JobPosting.freshness.is_distinct_from("closed"),
+            and_(
+                JobPosting.status.in_(("saved", "tracked")),
+                JobPosting.closed_at > now - RECHECK_CLOSED,
+                # The company's own board says it's gone; the page can lag behind.
+                JobPosting.closed_reason != BOARD_REMOVED,
+            ),
+        ),
         or_(
             and_(
                 JobPosting.status.in_(("saved", "tracked")),
@@ -198,24 +218,7 @@ async def schedule_freshness(ctx: WorkerContext, db: AsyncSession) -> int:
 SCHEDULE_HOOKS.append(schedule_freshness)
 
 
-def mark_closed(db: AsyncSession, p: JobPosting, reason: str, now: datetime) -> None:
-    """Close a posting. Nothing is deleted; a tracked job's application gets a note."""
-    p.freshness, p.closed_at, p.closed_reason = "closed", now, reason[:200]
-    if p.application_id is not None:
-        db.add(
-            ApplicationEvent(
-                user_id=p.user_id,
-                application_id=p.application_id,
-                kind="other",
-                occurred_at=now,
-                title="The job posting looks closed",
-                body=f"{reason}\n\nChecked {p.url}. If it's still open, ignore this note.",
-                data={"posting_closed": True, "posting_id": str(p.id)},
-            )
-        )
-
-
-@handler("check_freshness")
+@handler("check_freshness", timeout=RUN_SECONDS + 240)
 async def check_freshness(ctx: WorkerContext, job: QueuedJob) -> None:
     if job.user_id is None:
         raise PermanentError("freshness check without a user")
@@ -233,25 +236,47 @@ async def check_freshness(ctx: WorkerContext, job: QueuedJob) -> None:
         ).all()
     fetcher = ctx.fetcher_factory()
     fetcher.allow_private = False  # job pages are on the public web
-    verdicts: dict[uuid.UUID, Verdict] = {}
+    stop_at = time.monotonic() + RUN_SECONDS
+    checked = closed = 0
     for n, (posting_id, url) in enumerate(rows):
+        if time.monotonic() > stop_at:
+            break  # slow sites today: the rest is first in line next time
         if n and PAUSE_SECONDS:
             await asyncio.sleep(PAUSE_SECONDS)
-        verdicts[posting_id] = await check_url(fetcher, url)
-    async with ctx.sessionmaker() as db:
-        closed = 0
-        for posting_id, verdict in verdicts.items():
-            p = await db.get(JobPosting, posting_id)
-            if p is None or p.user_id != user_id:
+        try:
+            verdict = await check_url(fetcher, url)
+        except Exception:
+            # One strange page must not keep every other job from being checked.
+            log.exception("couldn't check posting %s", posting_id)
+            verdict = Verdict("unknown")
+        # Saved one at a time, so a restart part way loses nothing.
+        async with ctx.sessionmaker() as db:
+            p = await db.scalar(
+                select(JobPosting)
+                .where(JobPosting.id == posting_id, JobPosting.user_id == user_id)
+                .with_for_update()
+            )
+            if p is None:
                 continue
-            p.checked_at = now
-            if verdict.state == "closed" and p.freshness != "closed":
-                mark_closed(db, p, verdict.reason, now)
-                closed += 1
-            elif verdict.state in ("open", "unverified"):
-                p.freshness = verdict.state
-        await db.commit()
-    log.info("freshness for %s: %d checked, %d closed", user_id, len(verdicts), closed)
+            closed += _record(db, p, verdict, now)
+            await db.commit()
+        checked += 1
+    log.info("freshness for %s: %d checked, %d closed", user_id, checked, closed)
+
+
+def _record(db: AsyncSession, p: JobPosting, verdict: Verdict, now: datetime) -> bool:
+    """Store one check's outcome. True when it closed the posting."""
+    p.checked_at = now
+    if verdict.state == "closed" and p.freshness != "closed":
+        mark_closed(db, p, verdict.reason, now, checked=p.url)
+        return True
+    if p.freshness == "closed":
+        recent = p.reopened_at is not None and now - p.reopened_at < REOPEN_EVERY
+        if verdict.state == "open" and not recent:
+            reopen(p, now)
+    elif verdict.state in ("open", "unverified"):
+        p.freshness = verdict.state
+    return False
 
 
 # --- closing-date reminders ----------------------------------------------------------------

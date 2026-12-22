@@ -3,19 +3,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline import audit
-from careerline.ai.scoring import score_detail, scores_for
+from careerline.ai.models import JobScore
+from careerline.ai.scoring import confidence_for, score_detail, scores_for
 from careerline.auth.sessions import DB, CipherDep, CurrentUser, csrf_protect, utcnow
 from careerline.discovery.adapters import ADAPTERS
 from careerline.discovery.employers import (
@@ -34,10 +36,10 @@ from careerline.discovery.models import (
     PostingSighting,
     QueuedJob,
 )
-from careerline.discovery.normalize import fingerprint
 from careerline.discovery.page_import import ImportRefused, from_text, import_url
 from careerline.discovery.schemas import (
     AdapterOut,
+    BulkOut,
     ClassifyIn,
     ClassifyOut,
     EmployerEntry,
@@ -46,6 +48,7 @@ from careerline.discovery.schemas import (
     FiltersOut,
     ImportIn,
     LabelOut,
+    PostingBulk,
     PostingDetail,
     PostingList,
     PostingPatch,
@@ -57,19 +60,27 @@ from careerline.discovery.schemas import (
     SourceOut,
     SourcePatch,
 )
-from careerline.discovery.service import evaluate, store_postings, track
+from careerline.discovery.service import (
+    IMPORTED_LABEL,
+    evaluate,
+    is_expired,
+    refresh_filters,
+    store_postings,
+    track,
+    view_expression,
+)
 from careerline.errors import ApiError
+from careerline.localtime import user_today
 from careerline.net import SafeFetcher
 from careerline.security import contexts
 from careerline.security.crypto import FieldCipher
 from careerline.security.ratelimit import check_and_hit
-from careerline.worker.queue import enqueue
+from careerline.worker.queue import FETCH_ATTEMPTS, enqueue
 
 router = APIRouter(
     prefix="/api/v1/discovery", tags=["discovery"], dependencies=[Depends(csrf_protect)]
 )
 
-MAX_LISTED = 1000
 IMPORTS_PER_HOUR = 30
 
 
@@ -161,7 +172,7 @@ async def queue_fetch(db: AsyncSession, source: JobSource) -> bool:
         {"source_id": str(source.id)},
         user_id=source.user_id,
         dedupe_key=f"fetch:{source.id}",
-        max_attempts=2,
+        max_attempts=FETCH_ATTEMPTS,
     )
 
 
@@ -242,7 +253,9 @@ async def patch_source(
     if body.interval_hours is not None:
         source.interval_hours = max(body.interval_hours, info.min_interval_hours)
     if body.config is not None:
-        source.config = _validate(info.config_model, body.config, "config")
+        config = _validate(info.config_model, body.config, "config")
+        if config != source.config:
+            source.config, source.config_changed_at = config, utcnow()
     if body.secret is not None:
         secret = _validate(info.secret_model, body.secret, "secret")
         source.secret_enc = (
@@ -309,7 +322,7 @@ async def _sources_by_posting(
 
 
 def _summary(
-    p: JobPosting, sightings: list[PostingSighting], filters: JobFilters | None
+    p: JobPosting, sightings: list[PostingSighting], filters: JobFilters | None, today: date
 ) -> dict[str, Any]:
     r = evaluate(p, filters)
     return {
@@ -336,6 +349,9 @@ def _summary(
         "checked_at": p.checked_at,
         "closed_at": p.closed_at,
         "closed_reason": p.closed_reason,
+        "reopened_at": p.reopened_at,
+        "changes": list(p.changes or []),
+        "expired": is_expired(p, today),
         "sources": list(dict.fromkeys(s.source_label for s in sightings if s.source_label)),
         "filter": FilterOut(
             passed=r.passed,
@@ -355,16 +371,6 @@ def _labels(p: JobPosting, employers: list[dict[str, str]]) -> dict[str, Any]:
     }
 
 
-def _view_of(p: JobPosting, passed: bool) -> str:
-    if p.freshness == "closed" and p.status != "dismissed":
-        return "closed"
-    if p.status in ("saved", "tracked"):
-        return "saved"
-    if p.status == "dismissed":
-        return "dismissed"
-    return "matches" if passed else "filtered"
-
-
 @router.get("/postings")
 async def list_postings(
     request: Request,
@@ -372,54 +378,90 @@ async def list_postings(
     db: DB,
     view: str = Query(default="matches", pattern="^(matches|filtered|saved|closed|dismissed|all)$"),
     q: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ) -> PostingList:
     uid = auth.user.id
-    filters = await db.get(JobFilters, uid)
-    postings = list(
-        await db.scalars(
-            select(JobPosting)
-            .where(JobPosting.user_id == uid)
-            .order_by(JobPosting.first_seen_at.desc())
-            .limit(5000)
-        )
-    )
-    sightings = await _sources_by_posting(db, uid, [p.id for p in postings])
-    scores = await scores_for(db, uid, [p.id for p in postings])
-    employers, _ = employer_list(filters)
-    by_id: dict[uuid.UUID, JobPosting] = {}
-    counts = {
-        "matches": 0,
-        "filtered": 0,
-        "saved": 0,
-        "closed": 0,
-        "dismissed": 0,
-        "all": len(postings),
-    }
-    items: list[PostingSummary] = []
-    needle = (q or "").strip().casefold()
-    for p in postings:
-        data = _summary(p, sightings[p.id], filters)
-        v = _view_of(p, data["filter"].passed)
-        counts[v] += 1
-        if view not in ("all", v):
-            continue
-        if needle and not any(needle in s.casefold() for s in (p.title, p.company, p.location)):
-            continue
-        items.append(PostingSummary(**data, score=scores.get(p.id)))
-        by_id[p.id] = p
-    if view == "matches":
-        items.sort(
-            key=lambda i: (
-                not i.filter.preferred,
-                -(i.score.score if i.score else -1),
-                -(i.first_seen_at.timestamp()),
+    await refresh_filters(db, uid)
+    today = await user_today(db, uid)
+    view_is = view_expression(today)
+    mine = JobPosting.user_id == uid
+
+    counts = dict.fromkeys(("matches", "filtered", "saved", "closed", "dismissed", "all"), 0)
+    for name, n in (
+        await db.execute(select(view_is, func.count()).where(mine).group_by(text("1")))
+    ).all():
+        counts[name] = n
+        counts["all"] += n
+
+    where = [mine]
+    if view != "all":
+        where.append(view_is == view)
+    needle = (q or "").strip()
+    if needle:
+        where.append(
+            or_(
+                *(
+                    column.icontains(needle, autoescape=True)
+                    for column in (JobPosting.title, JobPosting.company, JobPosting.location)
+                )
             )
         )
-    shown = items[:MAX_LISTED]
-    for item in shown:  # labels only for what's returned: they read the description
-        for key, value in _labels(by_id[item.id], employers).items():
-            setattr(item, key, value)
-    return PostingList(items=shown, counts=counts)
+        total = await db.scalar(select(func.count()).select_from(JobPosting).where(*where)) or 0
+    else:
+        total = counts[view]
+
+    rows = select(JobPosting).where(*where)
+    newest = (JobPosting.first_seen_at.desc(), JobPosting.id)
+    if view == "matches":
+        rows = rows.outerjoin(
+            JobScore, and_(JobScore.user_id == uid, JobScore.posting_id == JobPosting.id)
+        ).order_by(
+            JobPosting.filter_preferred.desc().nulls_last(),
+            JobScore.score.desc().nulls_last(),
+            *newest,
+        )
+    else:
+        rows = rows.order_by(*newest)
+    postings = list(await db.scalars(rows.limit(limit).offset(offset)))
+
+    filters = await db.get(JobFilters, uid)
+    ids = [p.id for p in postings]
+    sightings = await _sources_by_posting(db, uid, ids)
+    scores = await scores_for(db, uid, ids)
+    confidence = await confidence_for(db, uid, ids)
+    employers, _ = employer_list(filters)
+
+    def build() -> list[PostingSummary]:
+        return [
+            PostingSummary(
+                **_summary(p, sightings[p.id], filters, today),
+                **_labels(p, employers),
+                score=scores.get(p.id),
+                score_confidence=confidence.get(p.id),
+            )
+            for p in postings
+        ]
+
+    # Labels read whole descriptions: off the event loop, so other requests keep moving.
+    return PostingList(items=await asyncio.to_thread(build), counts=counts, total=total)
+
+
+@router.post("/postings/bulk")
+async def bulk_postings(body: PostingBulk, auth: CurrentUser, db: DB) -> BulkOut:
+    """Set one status on many postings. Postings in the tracker are skipped."""
+    result = await db.execute(
+        update(JobPosting)
+        .where(
+            JobPosting.user_id == auth.user.id,
+            JobPosting.id.in_(body.ids),
+            or_(JobPosting.status != "tracked", JobPosting.application_id.is_(None)),
+        )
+        .values(status=body.status)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    return BulkOut(updated=int(result.rowcount or 0))  # type: ignore[attr-defined]
 
 
 async def posting_detail(
@@ -430,9 +472,10 @@ async def posting_detail(
     scores = await scores_for(db, uid, [p.id])
     employers, _ = employer_list(filters)
     return PostingDetail(
-        **_summary(p, sightings, filters),
+        **_summary(p, sightings, filters, await user_today(db, uid)),
         **_labels(p, employers),
         score=scores.get(p.id),
+        score_confidence=(await confidence_for(db, uid, [p.id])).get(p.id),
         description=p.description,
         sightings=[
             SightingOut(source_label=s.source_label, url=s.url, seen_at=s.seen_at)
@@ -520,17 +563,13 @@ async def import_one(
             normalized.title = body.title
         if body.company:
             normalized.company = body.company
-        label = "Imported link"
+        if body.location:
+            normalized.location = body.location
+        label = IMPORTED_LABEL
     result = await store_postings(db, uid, None, [normalized.finish()], source_label=label)
-    posting_id = result.new_ids[0] if result.new_ids else None
-    if posting_id is None:
-        fp = fingerprint(normalized.company, normalized.title, normalized.location)
-        posting_id = await db.scalar(
-            select(JobPosting.id).where(JobPosting.user_id == uid, JobPosting.fingerprint == fp)
-        )
-    await enqueue(db, "score_postings", {}, user_id=uid, dedupe_key=f"score:{uid}")
+    await enqueue(db, "score_postings", {}, user_id=uid, dedupe_key=f"score:{uid}", rerun=True)
     await db.commit()
-    return await _get_posting(db, uid, posting_id)  # type: ignore[arg-type]
+    return await _get_posting(db, uid, result.ids[0])
 
 
 # --- filters -------------------------------------------------------------------------------

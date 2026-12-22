@@ -86,6 +86,9 @@ class JobSource(UUIDPk, Timestamps, Base):
     last_error: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     last_found: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_new: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # When the user last changed the config: a job that a narrower search no longer returns
+    # hasn't been taken down.
+    config_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class JobPosting(UUIDPk, Timestamps, Base):
@@ -104,6 +107,7 @@ class JobPosting(UUIDPk, Timestamps, Base):
             name="freshness",
         ),
         Index("ix_job_postings_user_status", "user_id", "status"),
+        Index("ix_job_postings_user_seen", "user_id", "first_seen_at"),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -147,6 +151,18 @@ class JobPosting(UUIDPk, Timestamps, Base):
     )
     # Closing-date reminders already sent: 3 (three days before) then 1 (the day before).
     closing_reminded: Mapped[int | None] = mapped_column(SmallInteger)
+    # A closed job that opened again, and what changed at the source since it was first seen
+    # (newest first, at most 5): [{"field", "old", "new", "at"}].
+    reopened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    changes: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    # The filter result for the filters identified by filter_rev (see service.filter_rev), so
+    # lists can be counted and paged by the database. NULL = not worked out yet.
+    filter_rev: Mapped[str | None] = mapped_column(String(16))
+    filter_passed: Mapped[bool | None] = mapped_column(Boolean)
+    filter_preferred: Mapped[bool | None] = mapped_column(Boolean)
 
 
 class PostingSighting(UUIDPk, Base):
@@ -185,6 +201,8 @@ class PostingSighting(UUIDPk, Base):
     source_label: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     external_id: Mapped[str] = mapped_column(String(300), nullable=False)
     url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    # What this source said last time (title, pay, closing date), to notice real changes.
+    seen_values: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -267,6 +285,8 @@ class QueuedJob(Base):
     last_error: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     locked_by: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Asked for again while it was running: queue it once more at this time when it's done.
+    rerun_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

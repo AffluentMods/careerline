@@ -65,7 +65,7 @@ class Section:
 
 @dataclass
 class Message:
-    kind: str  # digest | matches | closing | test
+    kind: str  # see models.KINDS
     title: str
     lines: list[str] = field(default_factory=list)
     link: str = ""

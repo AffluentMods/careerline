@@ -6,7 +6,7 @@ read them.
   schema.org JobPosting data on each job page. Workday's internal JSON API is never used.
 * robots.txt is checked before anything else, and every page is checked against it.
 * The job title is in each sitemap link, so only jobs matching your keywords are opened, at
-  most PAGES_PER_RUN new ones per run with a pause between, and a job already found is never
+  most PAGES_PER_RUN per run with a pause between, and a job whose details were read is never
   opened again (the sitemap alone shows it's still listed).
 
 Workday's own website terms forbid automated data gathering; whether they cover employers'
@@ -17,8 +17,8 @@ gentle and robots.txt-bound, and alert emails remain the default for Workday emp
 from __future__ import annotations
 
 import asyncio
-import json
 import re
+import time
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -29,14 +29,19 @@ from pydantic import BaseModel, Field, field_validator
 
 from careerline.discovery.normalize import (
     NormalizedPosting,
+    Postings,
     clip,
     html_to_text,
     parse_datetime,
+    words,
 )
+from careerline.discovery.page_import import job_data, salary_of
 from careerline.net import FetchError, FetchResult, SafeFetcher, robots_checker
 
 PAGES_PER_RUN = 25
 PAUSE_SECONDS = 1.0
+# Stop opening pages after this long, whatever is left; the next run goes on from there.
+RUN_SECONDS = 360
 # When the site answers 429 (slow down): wait this long, or what Retry-After asks (at most
 # MAX_RETRY_WAIT), then try once more.
 RETRY_WAIT = 20.0
@@ -47,17 +52,20 @@ MAX_PAGE_BYTES = 3_000_000
 MAX_JOBS = 2_000
 # Set by the worker: the job ids this source already has, so they aren't opened again.
 KNOWN_IDS: ContextVar[frozenset[str]] = ContextVar("workday_known_ids", default=frozenset())
+# Also set by the worker: known jobs whose page gave no details. Tried again after new ones.
+RETRY_IDS: ContextVar[frozenset[str]] = ContextVar("workday_retry_ids", default=frozenset())
 
 _HOST = re.compile(r"^[a-z0-9-]{1,63}\.wd\d{1,3}\.myworkdayjobs\.com$")
 _LOCALE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
 _SITE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
-_LD_JSON = re.compile(
-    r"<script[^>]*type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>", re.S | re.I
-)
 
 
 class SourceProblem(Exception):
     """Shown to the user as the source's error."""
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class WorkdayConfig(BaseModel):
@@ -98,10 +106,8 @@ def _phrases(text: str) -> list[str]:
 
 
 def _matches(text: str, phrases: list[str]) -> bool:
-    low = text.lower()
-    return not phrases or any(
-        re.search(rf"(?<![a-z0-9]){re.escape(p)}(?![a-z0-9])", low) for p in phrases
-    )
+    hay = f" {words(text)} "
+    return not phrases or any(f" {w} " in hay for p in phrases if (w := words(p)))
 
 
 _STATES = [
@@ -198,18 +204,6 @@ def _locs(body: bytes) -> tuple[list[str], list[str]]:
     return pages, children
 
 
-def _job_ld(html: str) -> dict[str, Any] | None:
-    for block in _LD_JSON.findall(html[:MAX_PAGE_BYTES]):
-        try:
-            data = json.loads(block.strip())
-        except ValueError:
-            continue
-        for item in data if isinstance(data, list) else [data]:
-            if isinstance(item, dict) and item.get("@type") == "JobPosting":
-                return item
-    return None
-
-
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -225,25 +219,6 @@ def _place(ld: dict[str, Any]) -> str:
     return ""
 
 
-def _pay(ld: dict[str, Any]) -> tuple[int | None, int | None, str | None]:
-    salary = ld.get("baseSalary")
-    value = salary.get("value") if isinstance(salary, dict) else None
-    if not isinstance(value, dict):
-        return None, None, None
-
-    def cents(v: Any) -> int | None:
-        try:
-            return round(float(v) * 100) if v not in (None, "") else None
-        except (TypeError, ValueError):
-            return None
-
-    lo = cents(value.get("minValue", value.get("value")))
-    hi = cents(value.get("maxValue", value.get("value")))
-    unit = _text(value.get("unitText")).upper()
-    period = {"HOUR": "hour", "YEAR": "year"}.get(unit)
-    return (lo, hi, period) if period else (None, None, None)
-
-
 def from_page(
     ld: dict[str, Any] | None, url: str, job_id: str, title: str, location: str, company: str
 ) -> NormalizedPosting:
@@ -255,7 +230,7 @@ def from_page(
     org_name = _text(org.get("name")) if isinstance(org, dict) else ""
     if org_name and not company.strip():
         company = org_name
-    lo, hi, period = _pay(ld)
+    lo, hi, period, currency = salary_of(ld)
     closes = parse_datetime(ld.get("validThrough"))
     employment = ld.get("employmentType")
     if isinstance(employment, list):
@@ -273,6 +248,7 @@ def from_page(
         pay_min_cents=lo,
         pay_max_cents=hi,
         pay_period=period,
+        currency=currency,
     ).finish()
 
 
@@ -296,7 +272,7 @@ async def _get(f: SafeFetcher, url: str, **kw: Any) -> FetchResult:
     return result
 
 
-async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list[NormalizedPosting]:
+async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> Postings:
     assert isinstance(config, WorkdayConfig)  # noqa: S101
     origin, site = site_url(config.url)
     allowed = await robots_checker(f, origin + "/")
@@ -310,7 +286,10 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
     if result.status == 404:
         raise SourceProblem("This career site has no sitemap. Check the address.")
     if result.status != 200:
-        raise SourceProblem(f"The career site answered with status {result.status}.")
+        raise SourceProblem(
+            f"The career site answered with status {result.status}.",
+            retryable=result.status >= 500,
+        )
     try:
         pages, children = _locs(result.body)
         for child in children[:5]:
@@ -327,9 +306,10 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
     # Without a company name, use the page's, or the site's tenant name.
     company = config.company or (urlsplit(origin).hostname or "").split(".")[0].capitalize()
     keywords, place = _phrases(config.keywords), config.location.strip().lower()
-    known = KNOWN_IDS.get()
-    out: list[NormalizedPosting] = []
+    known, retry = KNOWN_IDS.get(), RETRY_IDS.get()
+    out = Postings()
     to_open: list[tuple[str, str, str, str]] = []
+    again: list[tuple[str, str, str, str]] = []
     seen: set[str] = set()
     for url in pages[:MAX_JOBS]:
         parsed = parse_job_link(url, site)
@@ -341,17 +321,23 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
         if place and place not in location.lower():
             continue
         seen.add(job_id)
-        if job_id in known:
+        if job_id in known or job_id in retry:
             # Still listed: no need to open it again (keeps it from looking stale).
             out.append(
                 NormalizedPosting(
                     external_id=job_id, title=title, company=company, location=location, url=url
                 ).finish()
             )
+            if job_id in retry and allowed(url):
+                again.append((url, job_id, title, location))
         elif allowed(url):
             to_open.append((url, job_id, title, location))
 
-    for n, (url, job_id, title, location) in enumerate(to_open[:PAGES_PER_RUN]):
+    stop_at = time.monotonic() + RUN_SECONDS
+    read = 0
+    for n, (url, job_id, title, location) in enumerate((to_open + again)[:PAGES_PER_RUN]):
+        if time.monotonic() > stop_at:
+            break
         if n and PAUSE_SECONDS:
             await asyncio.sleep(PAUSE_SECONDS)
         try:
@@ -362,6 +348,13 @@ async def fetch_workday(f: SafeFetcher, config: BaseModel, _: BaseModel) -> list
             continue
         if page.status != 200:
             continue
-        out.append(from_page(_job_ld(page.text()), url, job_id, title, location, company))
+        posting = from_page(job_data(page.text()), url, job_id, title, location, company)
+        read += 1
+        if job_id in retry:
+            out[:] = [p for p in out if p.external_id != job_id]
+        out.append(posting)
     # Jobs beyond PAGES_PER_RUN are left for the next run (they aren't known yet).
+    left = len(to_open) - read
+    if left > 0:
+        out.note = f"{left} more matching job{'s' if left != 1 else ''} to read at the next runs."
     return out

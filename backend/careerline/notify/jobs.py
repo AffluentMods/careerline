@@ -6,8 +6,9 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from careerline.ai.jobs import allow_private_for
 from careerline.ai.models import JobScore
@@ -15,6 +16,7 @@ from careerline.discovery.models import JobPosting, QueuedJob
 from careerline.net import SafeFetcher
 from careerline.notify import service
 from careerline.notify.models import NotificationSettings
+from careerline.notify.upcoming import build_upcoming, upcoming
 from careerline.worker import queue
 from careerline.worker.runner import SCHEDULE_HOOKS, PermanentError, WorkerContext, handler
 
@@ -49,7 +51,11 @@ async def schedule_notifications(ctx: WorkerContext, db: AsyncSession) -> int:
     now = queue.utcnow()
     rows = await db.scalars(
         select(NotificationSettings).where(
-            or_(NotificationSettings.digest_enabled, NotificationSettings.matches_enabled)
+            or_(
+                NotificationSettings.digest_enabled,
+                NotificationSettings.matches_enabled,
+                and_(NotificationSettings.interviews_enabled, _has_channel()),
+            )
         )
     )
     for row in rows:
@@ -69,13 +75,9 @@ async def schedule_notifications(ctx: WorkerContext, db: AsyncSession) -> int:
         if row.matches_enabled and await db.scalar(
             select(
                 exists().where(
-                    JobPosting.user_id == row.user_id,
-                    JobPosting.status == "new",
-                    JobPosting.notified_at.is_(None),
-                    JobPosting.first_seen_at >= now - service.MATCH_WINDOW,
+                    service.unsent_match(row, now),
                     JobScore.user_id == JobPosting.user_id,
                     JobScore.posting_id == JobPosting.id,
-                    JobScore.score >= row.match_min_score,
                 )
             )
         ):
@@ -83,6 +85,40 @@ async def schedule_notifications(ctx: WorkerContext, db: AsyncSession) -> int:
                 db, "notify_matches", {}, user_id=row.user_id, dedupe_key=f"matches:{row.user_id}"
             )
             queued += 1
+        if row.interviews_enabled and (
+            row.email_enabled or row.ntfy_enabled or row.webhook_enabled
+        ):
+            queued += await _schedule_interviews(db, row, now)
+    return queued
+
+
+def _has_channel() -> ColumnElement[bool]:
+    return or_(
+        NotificationSettings.email_enabled,
+        NotificationSettings.ntfy_enabled,
+        NotificationSettings.webhook_enabled,
+    )
+
+
+async def _schedule_interviews(db: AsyncSession, row: NotificationSettings, now: datetime) -> int:
+    lead = timedelta(minutes=row.interview_lead_minutes)
+    queued = 0
+    for item in await upcoming(db, row, now, lead):
+        # One alert per item and time, whatever became of it.
+        if await db.scalar(
+            select(
+                exists().where(
+                    QueuedJob.user_id == row.user_id,
+                    QueuedJob.kind == "notify_interview",
+                    QueuedJob.dedupe_key == item.key,
+                )
+            )
+        ):
+            continue
+        await queue.enqueue(
+            db, "notify_interview", {"key": item.key}, user_id=row.user_id, dedupe_key=item.key
+        )
+        queued += 1
     return queued
 
 
@@ -112,6 +148,28 @@ async def notify_digest(ctx: WorkerContext, job: QueuedJob) -> None:
             # Delivered somewhere: next time, start from here. If every channel failed, the
             # retry (and tomorrow's digest) still covers the same stretch.
             row.last_digest_at = now - DIGEST_OVERLAP
+        await db.commit()
+    if results and all(err is not None for err in results.values()):
+        raise RuntimeError("every channel failed: " + "; ".join(str(e) for e in results.values()))
+
+
+@handler("notify_interview")
+async def notify_interview(ctx: WorkerContext, job: QueuedJob) -> None:
+    if job.user_id is None:
+        raise PermanentError("interview alert without a user")
+    async with ctx.sessionmaker() as db:
+        row = await db.get(NotificationSettings, job.user_id)
+        if row is None or not row.interviews_enabled:
+            return
+        now = queue.utcnow()
+        # Looked up again: it may have moved, been done, or already started.
+        items = await upcoming(db, row, now, timedelta(minutes=row.interview_lead_minutes))
+        item = next((i for i in items if i.key == job.payload.get("key")), None)
+        if item is None:
+            return
+        fetcher = await _fetcher(ctx, db, job.user_id)
+        msg = build_upcoming(item, ctx.settings, now)
+        results = await service.deliver(db, row, ctx.cipher, ctx.settings, fetcher, msg)
         await db.commit()
     if results and all(err is not None for err in results.values()):
         raise RuntimeError("every channel failed: " + "; ".join(str(e) for e in results.values()))

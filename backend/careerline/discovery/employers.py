@@ -459,8 +459,8 @@ def employer_list(filters: JobFilters | None) -> tuple[list[dict[str, str]], boo
     return seed, True
 
 
-def apply(base: int, adjustments: list[dict[str, Any]]) -> int:
-    return max(0, min(100, base + sum(int(a["points"]) for a in adjustments)))
+def apply(base: int, adjustments: list[dict[str, Any]], *, limit: int = 100) -> int:
+    return max(0, min(limit, base + sum(int(a["points"]) for a in adjustments)))
 
 
 async def refresh_adjustments(
@@ -469,7 +469,9 @@ async def refresh_adjustments(
     """Recompute every score's adjustments after the weights or employer list change
     (``only_missing``: just scores stored before adjustments existed). No AI calls: only the
     stored fit score and the posting text are used. Caller commits."""
-    from careerline.ai.models import JobScore  # here to avoid an import cycle
+    # Here to avoid an import cycle.
+    from careerline.ai.models import JobScore
+    from careerline.ai.scoring import LIMITED_CAP, confidence_of
 
     filters = await db.get(JobFilters, user_id)
     weights = weights_of(filters)
@@ -491,7 +493,8 @@ async def refresh_adjustments(
     for score, posting in rows:
         base = score.base_score if score.base_score is not None else score.score
         adjustments = assess(posting, employers).adjustments(weights)
-        total = apply(base, adjustments)
+        limited = confidence_of(score.detail or {}) == "limited"
+        total = apply(base, adjustments, limit=LIMITED_CAP if limited else 100)
         if (score.base_score, score.adjustments, score.score) != (base, adjustments, total):
             score.base_score, score.adjustments, score.score = base, adjustments, total
             changed += 1

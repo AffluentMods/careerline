@@ -17,6 +17,7 @@ each job in them into a posting. It never visits the job sites themselves.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import email
 import email.policy
@@ -26,6 +27,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -36,11 +38,19 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from pydantic import BaseModel, Field, field_validator
 
-from careerline.discovery.normalize import NormalizedPosting, clip, parse_pay
+from careerline.discovery.normalize import (
+    NormalizedPosting,
+    Postings,
+    clip,
+    parse_datetime,
+    parse_pay,
+)
 from careerline.net import SafeFetcher, is_public_address
 
 MAX_MESSAGES = 150
 IMAP_TIMEOUT = 30
+# For the whole mailbox. The source job itself is stopped after 10 minutes.
+IMAP_TOTAL = 240
 # Alert emails are tens of kilobytes. Anything far bigger is skipped unread.
 MAX_MESSAGE_BYTES = 2_000_000
 MAX_HTML_CHARS = 600_000
@@ -272,7 +282,24 @@ class EmailAlertsSecret(BaseModel):
 
 
 class MailboxError(Exception):
-    pass
+    """Shown to the user. ``retryable``: the connection failed, not the settings."""
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def folder_name(name: str) -> str:
+    """A folder name as IMAP wants it: quoted, and non-ASCII letters in its own version of
+    UTF-7 ("Offerte di lavoro" as is, "Arbeitsplätze" as "Arbeitspl&AOQ-tze")."""
+    out = ""
+    for run in re.findall(r"[\x20-\x7e]+|[^\x20-\x7e]+", name):
+        if run.isascii() and run.isprintable():
+            out += run.replace("&", "&-")
+        else:
+            code = base64.b64encode(run.encode("utf-16-be", "replace")).decode().rstrip("=")
+            out += "&" + code.replace("/", ",") + "-"
+    return '"' + out.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 class _PinnedImap(imaplib.IMAP4_SSL):
@@ -298,7 +325,9 @@ def _imap_read(
     try:
         conn = _PinnedImap(host, port, address)
     except (OSError, imaplib.IMAP4.error, ssl.SSLError) as exc:
-        raise MailboxError(f"Couldn't connect to {host}: {exc}") from None
+        raise MailboxError(f"Couldn't connect to {host}: {exc}", retryable=True) from None
+    stop_at = time.monotonic() + IMAP_TOTAL
+    out: list[bytes] = []
     try:
         try:
             conn.login(sec.username, sec.password)
@@ -307,7 +336,12 @@ def _imap_read(
                 "The mail server rejected the sign-in. For Gmail and Outlook, use an app "
                 "password, not your normal password."
             ) from None
-        status, _ = conn.select(f'"{cfg.folder}"', readonly=True)
+        except UnicodeError:
+            raise MailboxError(
+                "The email address or password has characters the mail server can't take. "
+                "Use an app password."
+            ) from None
+        status, _ = conn.select(folder_name(cfg.folder), readonly=True)
         if status != "OK":
             raise MailboxError(f"Couldn't open the folder {cfg.folder!r}.")
         since = (datetime.now(UTC) - timedelta(days=cfg.days)).strftime("%d-%b-%Y")
@@ -321,8 +355,9 @@ def _imap_read(
                 status, data = conn.search(None, *terms)
                 if status == "OK" and data and data[0]:
                     ids += data[0].split()
-        out: list[bytes] = []
         for msg_id in sorted(set(ids), key=int, reverse=True)[:MAX_MESSAGES]:
+            if time.monotonic() > stop_at:
+                break  # a very slow server: keep what was read, newest first
             status, data = conn.fetch(msg_id.decode(), "(RFC822.SIZE)")
             head = data[0] if data and isinstance(data[0], bytes) else b""
             size = re.search(rb"RFC822\.SIZE (\d+)", head)
@@ -334,6 +369,12 @@ def _imap_read(
             if status == "OK":
                 out += [part[1] for part in data if isinstance(part, tuple)]
         return out
+    except (OSError, imaplib.IMAP4.error) as exc:
+        if out:
+            return out  # the connection dropped part way: these were read whole
+        if isinstance(exc, imaplib.IMAP4.error) and not isinstance(exc, imaplib.IMAP4.abort):
+            raise MailboxError(f"Couldn't read the folder {cfg.folder!r}.") from None
+        raise MailboxError(f"The connection to {host} dropped.", retryable=True) from None
     finally:
         with contextlib.suppress(Exception):
             conn.logout()
@@ -357,7 +398,7 @@ async def _check_host(f: SafeFetcher, host: str, port: int) -> str:
         try:
             addresses = await f.resolver(host, port)
         except OSError:
-            raise MailboxError(f"Couldn't find the mail server {host}.") from None
+            raise MailboxError(f"Couldn't find the mail server {host}.", retryable=True) from None
     if not addresses:
         raise MailboxError(f"Couldn't find the mail server {host}.")
     if not f.allow_private and not all(is_public_address(a) for a in addresses):
@@ -431,7 +472,13 @@ _LABEL_RE = re.compile(rf"^({_LABEL_NAMES})(?:\s*:\s*|\s+-\s+)(.+)$", re.I)
 # ... or "Location" alone, with the value on the next line.
 _BARE_LABEL_RE = re.compile(rf"^({_LABEL_NAMES})\s*:?$", re.I)
 
-_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+_MONTH_NUMBER = {
+    name: n
+    for n, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1
+    )
+}
+_MONTHS = "|".join(_MONTH_NUMBER)
 _DATE_RE = re.compile(
     r"(\d{4})-(\d{1,2})-(\d{1,2})"
     r"|(\d{1,2})/(\d{1,2})/(\d{2,4})"
@@ -587,8 +634,7 @@ def parse_date(text: str) -> date | None:
         if m.group(4):
             year = int(m.group(6))
             return date(year + 2000 if year < 100 else year, int(m.group(4)), int(m.group(5)))
-        month = _MONTHS.split("|").index(m.group(7)[:3].lower()) + 1
-        return date(int(m.group(9)), month, int(m.group(8)))
+        return date(int(m.group(9)), _MONTH_NUMBER[m.group(7).lower()], int(m.group(8)))
     except ValueError:
         return None
 
@@ -640,26 +686,6 @@ def _closes_on(f: _Fields, lines: list[str]) -> date | None:
     return parse_date(m.group(1)) if m else None
 
 
-def _pay(text: str) -> tuple[int, int, str] | None:
-    """Pay from a salary line. Government postings often quote monthly or biweekly pay,
-    which is turned into a yearly figure."""
-    if not text:
-        return None
-    pay = parse_pay(text)
-    if pay is None:
-        return None
-    lo, hi, _period = pay
-    per_year = 12 if re.search(r"month", text, re.I) else 0
-    per_year = per_year or (26 if re.search(r"bi-?weekly", text, re.I) else 0)
-    if per_year:
-        return lo * per_year, hi * per_year, "year"
-    if re.search(r"\bhourly\b", text, re.I):
-        return lo, hi, "hour"
-    if re.search(r"\bannual(ly)?\b|\byearly\b", text, re.I):
-        return lo, hi, "year"
-    return pay
-
-
 _COUNTRY_PREFIX = re.compile(r"^(?:USA|US|United States)\s*-+\s*", re.I)
 
 
@@ -668,6 +694,13 @@ def _sender_company(display_name: str) -> str:
     if not name or "@" in name or _GENERIC_SENDER.search(name):
         return ""
     return clip(name, 200)
+
+
+def _job_link(site: Site, href: str) -> tuple[str, str] | None:
+    try:
+        return site.job_link(_unwrap(href))
+    except ValueError:  # one broken link doesn't spoil the rest of the email
+        return None
 
 
 class _Unrecognized(Exception):
@@ -710,12 +743,7 @@ def _parse(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting] | None:
     plain_mode = not items
     if plain_mode:
         items = _plain_to_items(plain)
-    received = None
-    try:
-        date_header = msg.get("Date")
-        received = email.utils.parsedate_to_datetime(str(date_header)) if date_header else None
-    except (TypeError, ValueError):
-        received = None
+    received = parse_datetime(str(msg.get("Date") or ""))
 
     jobs: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -729,7 +757,7 @@ def _parse(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting] | None:
                 if not _GENERIC.match(item[1]) and len(block) < MAX_CONTEXT:
                     block.append(item[1])
             else:
-                found = site.job_link(_unwrap(item[1]))
+                found = _job_link(site, item[1])
                 if found and found[0] not in jobs and block:
                     title = next((b for b in block if _looks_like_title(b)), "")
                     jobs[found[0]] = {
@@ -743,7 +771,7 @@ def _parse(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting] | None:
         if item[0] == "break":
             continue
         if item[0] == "link":
-            found = site.job_link(_unwrap(item[1]))
+            found = _job_link(site, item[1])
             if found is None:
                 current = None if item[2] and not _GENERIC.match(item[2]) else current
                 continue
@@ -790,7 +818,7 @@ def _parse(raw: bytes, site_keys: list[str]) -> list[NormalizedPosting] | None:
         company = site.company or company or fallback_company
         if not company and site.company_from_url:
             company = site.company_from_url(job["url"])
-        pay = _pay(f.pay or next((r for r in lines if "$" in r), ""))
+        pay = parse_pay(f.pay or next((r for r in lines if "$" in r), ""))
         snippet = "\n".join(lines[:8])
         posting = NormalizedPosting(
             external_id=f"{site.key}:{job_id}"[:300],
@@ -833,15 +861,7 @@ def _company_location(lines: list[str]) -> tuple[str, str]:
     return clip(company, 200), clip(location, 200)
 
 
-class AlertPostings(list[NormalizedPosting]):
-    """The postings found, plus a note about alert emails that couldn't be read."""
-
-    note: str = ""
-
-
-async def fetch_email_alerts(
-    f: SafeFetcher, config: BaseModel, secret: BaseModel
-) -> list[NormalizedPosting]:
+async def fetch_email_alerts(f: SafeFetcher, config: BaseModel, secret: BaseModel) -> Postings:
     from careerline.discovery.adapters import MAX_POSTINGS_PER_FETCH, SourceError
 
     assert isinstance(config, EmailAlertsConfig) and isinstance(secret, EmailAlertsSecret)  # noqa: S101
@@ -851,9 +871,9 @@ async def fetch_email_alerts(
             _reader, config.host, config.port, address, config, secret
         )
     except MailboxError as exc:
-        raise SourceError(str(exc)) from None
+        raise SourceError(str(exc), retryable=exc.retryable) from None
     seen: set[str] = set()
-    out = AlertPostings()
+    out = Postings()
     skipped = 0
     for raw in raw_messages:
         try:

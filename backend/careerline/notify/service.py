@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline.ai.models import JobScore
@@ -24,6 +25,8 @@ from careerline.notify.models import NotificationLog, NotificationSettings, sett
 from careerline.notify.senders import Item, Message, Section, SendError, SmtpConfig
 from careerline.security.crypto import FieldCipher
 from careerline.tracker.service import agenda_items
+
+log = logging.getLogger("careerline.notify")
 
 MAX_MATCHES = 10
 MATCH_WINDOW = timedelta(days=7)
@@ -57,6 +60,9 @@ async def get_row(db: AsyncSession, user_id: uuid.UUID) -> NotificationSettings:
             matches_enabled=False,
             match_min_score=80,
             closing_enabled=True,
+            interviews_enabled=True,
+            interview_lead_minutes=60,
+            changes_enabled=True,
             email_enabled=False,
             ntfy_enabled=False,
             webhook_enabled=False,
@@ -174,6 +180,10 @@ async def deliver(
             results[channel] = None
         except SendError as exc:
             results[channel] = str(exc)
+        except Exception:
+            # One channel's trouble must not keep the others from sending.
+            log.exception("sending %s on %s failed", msg.kind, channel)
+            results[channel] = "Something went wrong. The server's log says what."
         db.add(
             NotificationLog(
                 user_id=row.user_id,
@@ -198,6 +208,10 @@ def _day(d: date) -> str:
     return d.strftime("%a %b ") + str(d.day)
 
 
+def day_text(day: date, today: date) -> str:
+    return _when(day, today)
+
+
 def _when(due: date, today: date) -> str:
     if due < today:
         days = (today - due).days
@@ -220,8 +234,11 @@ def pay_text(p: JobPosting) -> str:
     lo = (p.pay_min_cents if p.pay_min_cents is not None else p.pay_max_cents or 0) / 100
     hi = (p.pay_max_cents if p.pay_max_cents is not None else p.pay_min_cents or 0) / 100
 
+    sign = "$" if p.currency == "USD" else f"{p.currency} "
+
     def fmt(v: float) -> str:
-        return f"${v / 1000:.0f}k" if unit == "/yr" else f"${v:,.2f}".replace(".00", "")
+        text = f"{v / 1000:.0f}k" if unit == "/yr" else f"{v:,.2f}".replace(".00", "")
+        return sign + text
 
     return f"{fmt(lo)}{'' if hi == lo else '-' + fmt(hi)}{unit}"
 
@@ -271,8 +288,24 @@ def digest_since(row: NotificationSettings, now: datetime) -> datetime:
     return max(row.last_digest_at, now - DIGEST_MAX_SINCE)
 
 
+def open_match(row: NotificationSettings, today: date) -> ColumnElement[bool]:
+    """New postings worth telling the user about: a high enough score, still open, and not
+    past their closing date. Join JobScore."""
+    return and_(
+        JobPosting.user_id == row.user_id,
+        JobPosting.status == "new",
+        JobPosting.freshness.is_distinct_from("closed"),
+        or_(JobPosting.closes_on.is_(None), JobPosting.closes_on >= today),
+        JobScore.score >= row.match_min_score,
+    )
+
+
 async def digest_matches(
-    db: AsyncSession, row: NotificationSettings, settings: Settings, since: datetime
+    db: AsyncSession,
+    row: NotificationSettings,
+    settings: Settings,
+    since: datetime,
+    today: date,
 ) -> Section | None:
     """New postings since yesterday that pass the filters and reach the match threshold."""
     rows = await db.execute(
@@ -281,13 +314,7 @@ async def digest_matches(
             JobScore,
             (JobScore.user_id == JobPosting.user_id) & (JobScore.posting_id == JobPosting.id),
         )
-        .where(
-            JobPosting.user_id == row.user_id,
-            JobPosting.status == "new",
-            JobPosting.first_seen_at >= since,
-            JobPosting.freshness.is_distinct_from("closed"),
-            JobScore.score >= row.match_min_score,
-        )
+        .where(open_match(row, today), JobPosting.first_seen_at >= since)
         .order_by(JobScore.score.desc(), JobPosting.first_seen_at.desc())
         .limit(200)
     )
@@ -362,16 +389,90 @@ async def digest_closing(
     )
 
 
-async def digest_closed(
-    db: AsyncSession, user_id: uuid.UUID, since: datetime, settings: Settings
+def _cares_about(row: NotificationSettings) -> ColumnElement[bool]:
+    """Jobs the user saved or tracks, and good matches. Outer join JobScore."""
+    return or_(
+        JobPosting.status.in_(("saved", "tracked")),
+        and_(JobPosting.status == "new", JobScore.score >= row.match_min_score),
+    )
+
+
+_SCORE_JOIN = and_(JobScore.user_id == JobPosting.user_id, JobScore.posting_id == JobPosting.id)
+
+
+def _short_day(value: str) -> str:
+    try:
+        return _day(date.fromisoformat(value))
+    except ValueError:
+        return value
+
+
+def change_text(change: dict[str, Any]) -> str:
+    """One line for the digest, or "" for changes that aren't worth a line."""
+    old, new = str(change.get("old") or ""), str(change.get("new") or "")
+    match change.get("field"):
+        case "reopened":
+            return "Open again"
+        case "pay" if new and not old:
+            return f"Pay added: {new}"
+        case "closes_on" if new and old:
+            return f"Closing date moved from {_short_day(old)} to {_short_day(new)}"
+        case "closes_on" if new:
+            return f"Closing date added: {_short_day(new)}"
+    return ""
+
+
+async def digest_changes(
+    db: AsyncSession, row: NotificationSettings, settings: Settings, since: datetime
 ) -> Section | None:
-    """Jobs found closed since yesterday (by the freshness checks)."""
+    """Jobs that reopened, added pay or moved their closing date since the last digest."""
+    filters = await db.get(JobFilters, row.user_id)
+    items: list[Item] = []
+    for p in await db.scalars(
+        select(JobPosting)
+        .outerjoin(JobScore, _SCORE_JOIN)
+        .where(
+            JobPosting.user_id == row.user_id,
+            JobPosting.changed_at >= since,
+            JobPosting.freshness.is_distinct_from("closed"),
+            _cares_about(row),
+        )
+        .order_by(JobPosting.changed_at.desc())
+        .limit(200)
+    ):
+        said: dict[str, str] = {}
+        for change in p.changes or []:  # newest first
+            try:
+                at = datetime.fromisoformat(str(change.get("at")))
+            except ValueError:
+                continue
+            text = change_text(change)
+            if at >= since and text:
+                said.setdefault(str(change.get("field")), text)
+        if said and (p.status != "new" or evaluate(p, filters).passed):
+            items.append(
+                Item(text=_job(p), detail=". ".join(said.values()), link=_posting_link(settings, p))
+            )
+    if not items:
+        return None
+    return Section(
+        heading=f"Changed ({len(items)})",
+        items=items[:DIGEST_LIMIT],
+        more=max(0, len(items) - DIGEST_LIMIT),
+    )
+
+
+async def digest_closed(
+    db: AsyncSession, row: NotificationSettings, since: datetime, settings: Settings
+) -> Section | None:
+    """Jobs found closed since yesterday: saved and tracked ones, and good matches."""
     postings = list(
         await db.scalars(
             select(JobPosting)
+            .outerjoin(JobScore, _SCORE_JOIN)
             .where(
-                JobPosting.user_id == user_id,
-                JobPosting.status != "dismissed",
+                JobPosting.user_id == row.user_id,
+                _cares_about(row),
                 JobPosting.freshness == "closed",
                 JobPosting.closed_at >= since,
             )
@@ -440,17 +541,18 @@ async def build_digest(
     now: datetime | None = None,
     since: datetime | None = None,
 ) -> Message | None:
-    """The morning digest: to-dos, new matches, jobs closing within a week, jobs that closed,
-    and sources with errors. None when there's nothing to say."""
+    """The morning digest: to-dos, new matches, jobs that changed, close soon or closed, and
+    sources with errors. None when there's nothing to say."""
     now = now or datetime.now(UTC)
     since = since or now - DIGEST_SINCE
     user_id = row.user_id
     agenda = await digest_agenda(db, user_id, today)
-    matches = await digest_matches(db, row, settings, since)
+    matches = await digest_matches(db, row, settings, since, today)
+    changes = await digest_changes(db, row, settings, since) if row.changes_enabled else None
     closing = await digest_closing(db, user_id, today, settings)
-    closed = await digest_closed(db, user_id, since, settings)
+    closed = await digest_closed(db, row, since, settings)
     errors = await digest_source_errors(db, user_id, settings)
-    sections = [s for s in (agenda, matches, closing, closed, errors) if s is not None]
+    sections = [s for s in (agenda, matches, changes, closing, closed, errors) if s is not None]
     if not sections:
         return None
     parts = []
@@ -460,6 +562,8 @@ async def build_digest(
         parts.append(_plural(n, "thing") + " to do" + (f" ({overdue} overdue)" if overdue else ""))
     if matches is not None:
         parts.append(_plural(len(matches.items) + matches.more, "new match", "new matches"))
+    if changes is not None:
+        parts.append(f"{len(changes.items) + changes.more} changed")
     if closing is not None:
         parts.append(f"{len(closing.items) + closing.more} closing soon")
     if closed is not None:
@@ -472,8 +576,16 @@ async def build_digest(
     )
 
 
+def unsent_match(row: NotificationSettings, now: datetime) -> ColumnElement[bool]:
+    return and_(
+        open_match(row, local_now(row, now).date()),
+        JobPosting.notified_at.is_(None),
+        JobPosting.first_seen_at >= now - MATCH_WINDOW,
+    )
+
+
 async def match_candidates(
-    db: AsyncSession, user_id: uuid.UUID, min_score: int, now: datetime
+    db: AsyncSession, row: NotificationSettings, now: datetime
 ) -> list[tuple[JobPosting, int]]:
     rows = await db.execute(
         select(JobPosting, JobScore.score)
@@ -481,13 +593,7 @@ async def match_candidates(
             JobScore,
             (JobScore.user_id == JobPosting.user_id) & (JobScore.posting_id == JobPosting.id),
         )
-        .where(
-            JobPosting.user_id == user_id,
-            JobPosting.status == "new",
-            JobPosting.notified_at.is_(None),
-            JobPosting.first_seen_at >= now - MATCH_WINDOW,
-            JobScore.score >= min_score,
-        )
+        .where(unsent_match(row, now))
         .order_by(JobScore.score.desc(), JobPosting.first_seen_at.desc())
         .limit(200)
     )
@@ -501,7 +607,7 @@ async def build_matches(
 
     Returns the message (None when nothing qualifies) and every posting considered, so the
     caller can mark them all and never look at them again."""
-    candidates = await match_candidates(db, row.user_id, row.match_min_score, now)
+    candidates = await match_candidates(db, row, now)
     if not candidates:
         return None, []
     filters = await db.get(JobFilters, row.user_id)
@@ -511,6 +617,7 @@ async def build_matches(
         result = evaluate(p, filters)
         if result.passed:
             picked.append((p, s, result.distance_miles))
+    total = len(picked)
     picked = picked[:MAX_MATCHES]
     considered = [p for p, _ in candidates]
     if not picked:
@@ -531,8 +638,9 @@ async def build_matches(
             )
             for p, s, distance in picked
         ],
+        more=total - len(picked),
     )
-    title = f"CareerLine: {len(picked)} new job match{'es' if len(picked) != 1 else ''}"
+    title = f"CareerLine: {_plural(total, 'new job match', 'new job matches')}"
     msg = Message(
         kind="matches", title=title, sections=[section], link=_link(settings, "/jobs/matches")
     )

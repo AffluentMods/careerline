@@ -9,14 +9,25 @@ is asked to paste the description instead). Structured schema.org
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlsplit
 
-from careerline.discovery.normalize import NormalizedPosting, clip, html_to_text, parse_datetime
-from careerline.net import FetchError, SafeFetcher, robots_allows
+from careerline.discovery.normalize import (
+    NormalizedPosting,
+    cents_of,
+    clip,
+    guess_period,
+    html_to_text,
+    parse_datetime,
+    parse_pay,
+    pay_unit,
+    to_period,
+)
+from careerline.net import FetchError, RedirectCheck, SafeFetcher, robots_checker
 
 # Sites whose terms of service prohibit automated access. Paste the text instead.
 BLOCKED_DOMAINS = (
@@ -48,13 +59,17 @@ class _PageParser(HTMLParser):
         self.title = ""
         self._in_ld = False
         self._in_title = False
+        self._svg = 0
         self._buf: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k.lower(): (v or "") for k, v in attrs}
-        if tag == "script" and a.get("type", "").lower() == "application/ld+json":
+        kind = a.get("type", "").split(";")[0].strip().lower()
+        if tag == "script" and kind == "application/ld+json":
             self._in_ld, self._buf = True, []
-        elif tag == "title":
+        elif tag == "svg":
+            self._svg += 1
+        elif tag == "title" and not self._svg and not self.title:  # icons have titles too
             self._in_title, self._buf = True, []
         elif tag == "meta":
             key = (a.get("property") or a.get("name") or "").lower()
@@ -65,6 +80,8 @@ class _PageParser(HTMLParser):
         if tag == "script" and self._in_ld:
             self.ld_json.append("".join(self._buf))
             self._in_ld = False
+        elif tag == "svg" and self._svg:
+            self._svg -= 1
         elif tag == "title" and self._in_title:
             self.title = "".join(self._buf).strip()
             self._in_title = False
@@ -115,20 +132,30 @@ def _obj(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def salary_of(data: dict[str, Any]) -> tuple[int | None, int | None, str | None, str]:
+    """(from, to, period, currency) from schema.org ``baseSalary``. Sites write it as an
+    object, a list, a plain number, or a sentence."""
+    raw = data.get("baseSalary")
+    raw = raw[0] if isinstance(raw, list) and raw else raw
+    if isinstance(raw, str) and (pay := parse_pay(raw)):
+        return *pay, "USD"
+    if not isinstance(raw, dict):
+        raw = {"value": raw}
+    value = raw.get("value")
+    if isinstance(value, str) and (pay := parse_pay(value)):
+        return *pay, "USD"
+    if not isinstance(value, dict):
+        value = {"value": value, "minValue": raw.get("minValue"), "maxValue": raw.get("maxValue")}
+    lo = cents_of(value.get("minValue")) or cents_of(value.get("value"))
+    hi = cents_of(value.get("maxValue")) or lo
+    said = _s(value.get("unitText") or raw.get("unitText"))
+    unit = pay_unit(said) if said else guess_period(hi or lo or 0)
+    currency = _s(raw.get("currency") or value.get("currency")) or "USD"
+    return *to_period(lo, hi, unit), currency
+
+
 def from_json_ld(data: dict[str, Any], url: str) -> NormalizedPosting:
-    salary = _obj(data.get("baseSalary"))
-    value = _obj(salary.get("value"))
-    unit = _s(value.get("unitText") or salary.get("unitText")).upper()
-
-    def cents(v: Any) -> int | None:
-        try:
-            n = float(v)
-        except (TypeError, ValueError):
-            return None
-        return round(n * 100) if n > 0 else None
-
-    lo = cents(value.get("minValue")) or cents(value.get("value"))
-    hi = cents(value.get("maxValue")) or lo
+    lo, hi, period, currency = salary_of(data)
     remote = "TELECOMMUTE" in _s(data.get("jobLocationType")).upper()
     closes = parse_datetime(data.get("validThrough"))
     return NormalizedPosting(
@@ -140,8 +167,8 @@ def from_json_ld(data: dict[str, Any], url: str) -> NormalizedPosting:
         employment_type=_s(data.get("employmentType")),
         pay_min_cents=lo,
         pay_max_cents=hi,
-        pay_period="hour" if unit == "HOUR" else "year" if unit in {"YEAR", "ANNUAL"} else None,
-        currency=_s(salary.get("currency")) or "USD",
+        pay_period=period,
+        currency=currency,
         description=html_to_text(_s(data.get("description"))),
         url=url,
         posted_at=parse_datetime(data.get("datePosted")),
@@ -149,52 +176,106 @@ def from_json_ld(data: dict[str, Any], url: str) -> NormalizedPosting:
     ).finish()
 
 
-def parse_job_page(markup: str, url: str) -> NormalizedPosting:
+def _read_page(markup: str) -> _PageParser:
     parser = _PageParser()
-    parser.feed(markup)
-    parser.close()
+    # Broken markup: use what was read up to there.
+    with contextlib.suppress(AssertionError, ValueError):
+        parser.feed(markup)
+        parser.close()
+    return parser
+
+
+def _first_job(parser: _PageParser) -> dict[str, Any] | None:
     for block in parser.ld_json:
         try:
             postings = _job_postings(json.loads(block))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if postings:
-            return from_json_ld(postings[0], url)
+            return postings[0]
+    return None
+
+
+def job_data(markup: str) -> dict[str, Any] | None:
+    """The schema.org JobPosting on a page, if it has one."""
+    return _first_job(_read_page(markup))
+
+
+def parse_job_page(markup: str, url: str) -> NormalizedPosting:
+    parser = _read_page(markup)
+    job = _first_job(parser)
+    if job is not None:
+        return from_json_ld(job, url)
     title = parser.meta.get("og:title") or parser.title
+    try:
+        text = html_to_text(markup)
+    except (AssertionError, ValueError):
+        raise ImportRefused(
+            "unreadable", "That page couldn't be read. Paste the description instead."
+        ) from None
     return NormalizedPosting(
         external_id=url,
         title=html_to_text(title),
         company=parser.meta.get("og:site_name", ""),
-        description=html_to_text(markup),
+        description=text,
         url=url,
     ).finish()
 
 
 def blocked_domain(url: str) -> str | None:
-    host = (urlsplit(url).hostname or "").lower()
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None  # not an address: the fetcher refuses it
     for domain in BLOCKED_DOMAINS:
         if host == domain or host.endswith("." + domain):
             return domain
     return None
 
 
+def _not_allowed(domain: str) -> str:
+    return (
+        f"{domain} doesn't allow automated access. "
+        "Open the posting, copy its text, and paste it here instead."
+    )
+
+
+ROBOTS_REFUSED = (
+    "This site asks automated tools not to read that page. Paste the description instead."
+)
+
+
+def redirect_guard(fetcher: SafeFetcher) -> RedirectCheck:
+    """A check for every page a link redirects to: the same rules as for the link itself.
+    Raises FetchError ("site_not_allowed" or "robots_disallowed") before it's opened."""
+    sites: dict[tuple[str, str], Any] = {}
+
+    async def check(url: str) -> None:
+        domain = blocked_domain(url)
+        if domain:
+            raise FetchError("site_not_allowed", _not_allowed(domain))
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            raise FetchError("bad_url", "That link isn't a valid web address.") from None
+        site = (parts.scheme, parts.netloc)
+        if site not in sites:
+            sites[site] = await robots_checker(fetcher, url)
+        if not sites[site](url):
+            raise FetchError("robots_disallowed", ROBOTS_REFUSED)
+
+    return check
+
+
 async def import_url(fetcher: SafeFetcher, url: str) -> NormalizedPosting:
-    domain = blocked_domain(url)
-    if domain:
-        raise ImportRefused(
-            "site_not_allowed",
-            f"{domain} doesn't allow automated access. "
-            "Open the posting, copy its text, and paste it here instead.",
-        )
+    guard = redirect_guard(fetcher)
     try:
-        if not await robots_allows(fetcher, url):
-            raise ImportRefused(
-                "robots_disallowed",
-                "This site asks automated tools not to read that page. "
-                "Paste the description instead.",
-            )
+        await guard(url)
         result = await fetcher.get(
-            url, headers={"Accept": "text/html,application/xhtml+xml"}, max_bytes=MAX_PAGE_BYTES
+            url,
+            headers={"Accept": "text/html,application/xhtml+xml"},
+            max_bytes=MAX_PAGE_BYTES,
+            before_redirect=guard,
         )
     except FetchError as exc:
         raise ImportRefused(exc.code, exc.message) from None
@@ -206,9 +287,11 @@ async def import_url(fetcher: SafeFetcher, url: str) -> NormalizedPosting:
 
 
 def from_text(text: str, title: str, company: str, location: str, url: str) -> NormalizedPosting:
-    digest = hashlib.sha256(f"{title}|{company}|{text[:2000]}".encode()).hexdigest()[:32]
+    # Not just the link: many jobs can be pasted from one careers page.
+    whole = "|".join((url, title, company, location, text))
+    digest = hashlib.sha256(whole.encode("utf-8", "replace")).hexdigest()[:32]
     return NormalizedPosting(
-        external_id=url or f"manual:{digest}",
+        external_id=f"manual:{digest}",
         title=clip(title, 200),
         company=company,
         location=location,

@@ -10,7 +10,6 @@ lines, and percent-encoding differences.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote, urlsplit
 
@@ -56,10 +55,23 @@ class Robots:
 
 
 def _matches(pattern: str, path: str) -> bool:
+    """Whether a rule's path matches. Finds each piece between the stars in turn, so a hostile
+    pattern full of stars costs no more than a plain one."""
     anchored = pattern.endswith("$")
-    body = pattern[:-1] if anchored else pattern
-    regex = "".join(".*" if ch == "*" else re.escape(ch) for ch in body)
-    return re.match(regex + ("$" if anchored else ""), path) is not None
+    first, *rest = (pattern[:-1] if anchored else pattern).split("*")
+    if not path.startswith(first):
+        return False
+    at = len(first)
+    if not rest:
+        return not anchored or at == len(path)
+    last = rest.pop() if anchored else ""
+    for piece in rest:
+        found = path.find(piece, at)
+        if found < 0:
+            return False
+        at = found + len(piece)
+    # With "$" the last piece has to be the very end of the path.
+    return not anchored or (len(path) - len(last) >= at and path.endswith(last))
 
 
 def parse(text: str) -> Robots:
@@ -76,7 +88,8 @@ def parse(text: str) -> Robots:
             if current is None or not last_was_agent:
                 current = _Group()
                 groups.append(current)
-            current.agents.append(value.lower())
+            if value:  # an empty name would match every agent
+                current.agents.append(value.lower())
             last_was_agent = True
         elif key in ("allow", "disallow"):
             last_was_agent = False

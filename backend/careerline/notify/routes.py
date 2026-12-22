@@ -77,6 +77,11 @@ class NotifyIn(Strict):
     matches_enabled: bool = False
     match_min_score: int = Field(default=80, ge=0, le=100)
     closing_enabled: bool = True
+    # Alert this long before an interview, or a reminder that has a time.
+    interviews_enabled: bool = True
+    interview_lead_minutes: int = Field(default=60, ge=15, le=1440)
+    # List reopened jobs, added pay and moved closing dates in the digest.
+    changes_enabled: bool = True
     email_enabled: bool = False
     # For every secret-ish field: None keeps what's stored, "" removes it.
     email_to: Email | None = None
@@ -104,6 +109,9 @@ class NotifyOut(BaseModel):
     matches_enabled: bool
     match_min_score: int
     closing_enabled: bool
+    interviews_enabled: bool
+    interview_lead_minutes: int
+    changes_enabled: bool
     email_enabled: bool
     email_to: str
     email_available: bool
@@ -196,6 +204,9 @@ async def _out(
         matches_enabled=row.matches_enabled,
         match_min_score=row.match_min_score,
         closing_enabled=row.closing_enabled,
+        interviews_enabled=row.interviews_enabled,
+        interview_lead_minutes=row.interview_lead_minutes,
+        changes_enabled=row.changes_enabled,
         email_enabled=row.email_enabled,
         email_to=ch.email_to,
         email_available=service.email_server(ch, settings) != "none",
@@ -289,6 +300,9 @@ async def put_settings(
     row.matches_enabled = body.matches_enabled
     row.match_min_score = body.match_min_score
     row.closing_enabled = body.closing_enabled
+    row.interviews_enabled = body.interviews_enabled
+    row.interview_lead_minutes = body.interview_lead_minutes
+    row.changes_enabled = body.changes_enabled
     row.email_enabled = body.email_enabled
     row.ntfy_enabled = body.ntfy_enabled
     row.webhook_enabled = body.webhook_enabled

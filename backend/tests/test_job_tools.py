@@ -228,3 +228,80 @@ async def test_ai_follow_up_uses_only_what_was_sent(
     assert out["method"] == "ai" and out["warnings"][0].startswith("Mentions 3,")
     prompt = fake_ai.calls[-1]["turns"][0].text
     assert "Cut phishing clicks by 40%" in prompt and "<submitted_materials>" in prompt
+
+
+async def test_follow_ups_leave_out_what_is_planned(user_client: httpx.AsyncClient) -> None:
+    c = user_client
+    long_ago = (date.today() - timedelta(days=40)).isoformat()
+    soon = (date.today() + timedelta(days=3)).isoformat()
+
+    async def app(title: str) -> str:
+        body = {"title": title, "stage": "applied", "applied_on": long_ago}
+        return str((await c.post(f"{T}/applications", json=body)).json()["id"])
+
+    async def quiet() -> set[str]:
+        return {i["title"] for i in (await c.get(f"{T}/follow-ups")).json()}
+
+    ids = {t: await app(t) for t in ("Quiet", "Interview", "Reminder", "Referral")}
+    assert await quiet() == set(ids)  # adding them today isn't news from the employer
+    r = await c.post(
+        f"{T}/applications/{ids['Interview']}/events",
+        json={"kind": "interview", "occurred_at": f"{soon}T15:00:00Z", "title": "Panel"},
+    )
+    assert r.status_code == 201, r.text
+    r = await c.post(
+        f"{T}/reminders",
+        json={"title": "Call", "due_on": soon, "application_id": ids["Reminder"]},
+    )
+    reminder = r.json()["id"]
+    contact = (await c.post(f"{T}/contacts", json={"name": "Sam Ortiz"})).json()
+    r = await c.post(
+        f"{T}/applications/{ids['Referral']}/referrals",
+        json={"contact_id": contact["id"], "follow_up_on": soon},
+    )
+    assert r.status_code == 201, r.text
+    assert await quiet() == {"Quiet"}
+    await c.patch(f"{T}/reminders/{reminder}", json={"done": True})
+    assert "Reminder" in await quiet()
+
+
+async def test_follow_up_with_a_long_subject_is_logged(user_client: httpx.AsyncClient) -> None:
+    app = (
+        await user_client.post(f"{T}/applications", json={"title": "Analyst", "stage": "applied"})
+    ).json()
+    r = await user_client.post(
+        f"{T}/applications/{app['id']}/follow-up/sent", json={"subject": "s" * 200}
+    )
+    assert r.status_code == 201, r.text
+
+
+async def test_ai_follow_up_ignores_what_was_never_sent(
+    user_client: httpx.AsyncClient,
+    fake_ai: FakeProvider,  # noqa: F811
+) -> None:
+    """A draft nobody downloaded, and a line that was hidden, are not what the employer has."""
+    c = user_client
+    await _vault(c)
+    posting = await _posting(c)
+    app_id = (await c.post(f"/api/v1/discovery/postings/{posting['id']}/track")).json()[
+        "application_id"
+    ]
+    doc = (
+        await c.post(f"{M}/documents", json={"kind": "resume", "posting_id": posting["id"]})
+    ).json()
+    await c.put("/api/v1/ai/settings", json={"provider": "anthropic", "api_key": "sk-ant-x"})
+
+    async def materials() -> tuple[str, list[str]]:
+        fake_ai.script = [fake_text(json.dumps({"subject": "Hi", "body": "Any news?"}))]
+        r = await c.post(f"{T}/applications/{app_id}/follow-up/draft", json={"method": "ai"})
+        assert r.status_code == 200, r.text
+        return fake_ai.calls[-1]["turns"][0].text, r.json()["warnings"]
+
+    prompt, warnings = await materials()
+    assert "phishing clicks" not in prompt and "haven't downloaded" in warnings[0]
+    assert (await c.get(f"{M}/documents/{doc['id']}/export")).status_code == 200
+    prompt, warnings = await materials()
+    assert "phishing clicks" in prompt and warnings == []
+    bullet = doc["content"]["experience"][0]["bullets"][0]["id"]
+    await c.patch(f"{M}/documents/{doc['id']}/items/{bullet}", json={"action": "hide"})
+    assert "phishing clicks" not in (await materials())[0]

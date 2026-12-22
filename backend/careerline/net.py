@@ -9,13 +9,19 @@ Every request goes through :class:`SafeFetcher`:
   pinned to the checked address, so DNS rebinding can't swap in an internal IP
   between the check and the connect (TLS still verifies the real host name);
 * redirects are followed by hand (at most 3) and each hop is checked again;
-* responses are streamed and cut off at a size limit, with short timeouts.
+* responses are streamed and cut off at a size limit, with short timeouts and one overall
+  deadline, so a server that trickles bytes can't hold a request open;
+* headers a caller adds (API keys, tokens) are only ever sent to the site it asked for: a
+  redirect to another site doesn't get them, and a body is never sent on to another site.
+
+Every way a request can fail comes out as :class:`FetchError`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import socket
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -30,9 +36,14 @@ USER_AGENT = f"CareerLine/{__version__} (self-hosted job search assistant)"
 ROBOTS_AGENT = "CareerLineBot"
 DEFAULT_MAX_BYTES = 5_000_000
 DEFAULT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# The whole request, redirects and body included, on top of the read timeout.
+DEADLINE_MARGIN = 45.0
+MAX_URL = 8_000
 _REDIRECTS = (301, 302, 303, 307, 308)
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
+# Called with the address before each redirect is followed. Raise FetchError to stop there.
+RedirectCheck = Callable[[str], Awaitable[None]]
 
 
 class FetchError(Exception):
@@ -69,7 +80,7 @@ class FetchResult:
 
         try:
             return json.loads(self.body)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise FetchError(
                 "bad_response", "The service sent back something unreadable."
             ) from None
@@ -97,9 +108,26 @@ async def system_resolver(host: str, port: int) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
+    except (OSError, UnicodeError):  # UnicodeError: a name too long to look up
         raise FetchError("dns_failed", f"Couldn't find the server {host!r}.") from None
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+def _redirect_target(base: str, location: str) -> str:
+    try:
+        return urljoin(base, location.strip())
+    except ValueError:
+        raise FetchError("bad_url", "The link redirects to an address that isn't valid.") from None
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        port = parts.port or {"https": 443, "http": 80}.get(scheme)
+        return scheme, (parts.hostname or "").lower(), port
+    except ValueError:
+        raise FetchError("bad_url", "The link redirects to an address that isn't valid.") from None
 
 
 @dataclass
@@ -111,24 +139,39 @@ class SafeFetcher:
     allow_private: bool = False
     max_bytes: int = DEFAULT_MAX_BYTES
     timeout: httpx.Timeout = field(default_factory=lambda: DEFAULT_TIMEOUT)
+    # Seconds for a whole request. None: the read timeout plus DEADLINE_MARGIN.
+    deadline: float | None = None
+
+    def _deadline(self) -> float | None:
+        if self.deadline is not None:
+            return self.deadline
+        return self.timeout.read + DEADLINE_MARGIN if self.timeout.read is not None else None
 
     async def _target(self, url: str) -> tuple[str, str, int, str]:
         """Validate ``url``; return (scheme, host, port, pinned address)."""
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            host, given_port = parts.hostname, parts.port
+        except ValueError:  # "http://[::1", "https://example.com:99999"
+            raise FetchError("bad_url", "That link isn't a valid web address.") from None
+        if len(url) > MAX_URL or re.search(r"[\x00-\x20\x7f]", url):
+            raise FetchError("bad_url", "That link isn't a valid web address.")
         scheme = parts.scheme.lower()
         if scheme not in {"http", "https"}:
             raise FetchError("bad_url", "Only http and https links are supported.")
-        host = parts.hostname
-        if not host or parts.username or parts.password:
+        if not host or len(host) > 253 or parts.username or parts.password:
             raise FetchError("bad_url", "That link isn't a plain web address.")
-        port = parts.port or (443 if scheme == "https" else 80)
+        port = given_port or (443 if scheme == "https" else 80)
         if not self.allow_private and port not in (80, 443):
             raise FetchError("bad_url", "Only standard web ports (80 and 443) are allowed.")
         try:
             literal = ipaddress.ip_address(host)
             addresses = [str(literal)]
         except ValueError:
-            addresses = await self.resolver(host, port)
+            try:
+                addresses = await self.resolver(host, port)
+            except (OSError, UnicodeError):
+                addresses = []
         if not addresses:
             raise FetchError("dns_failed", f"Couldn't find the server {host!r}.")
         if not self.allow_private and not all(is_public_address(a) for a in addresses):
@@ -148,9 +191,41 @@ class SafeFetcher:
         content: bytes | None = None,
         max_redirects: int = 3,
         max_bytes: int | None = None,
+        before_redirect: RedirectCheck | None = None,
     ) -> FetchResult:
-        limit = max_bytes or self.max_bytes
-        current = str(httpx.URL(url, params=params)) if params else url
+        try:
+            async with asyncio.timeout(self._deadline()):
+                return await self._request(
+                    method,
+                    url,
+                    headers=headers,
+                    params=params,
+                    json=json,
+                    content=content,
+                    max_redirects=max_redirects,
+                    limit=max_bytes or self.max_bytes,
+                    before_redirect=before_redirect,
+                )
+        except TimeoutError:
+            raise FetchError("timeout", "The server took too long to answer.") from None
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None,
+        params: Mapping[str, Any] | None,
+        json: Any,
+        content: bytes | None,
+        max_redirects: int,
+        limit: int,
+        before_redirect: RedirectCheck | None,
+    ) -> FetchResult:
+        try:
+            current = str(httpx.URL(url, params=params)) if params else url
+        except (httpx.InvalidURL, ValueError, TypeError):
+            raise FetchError("bad_url", "That link isn't a valid web address.") from None
         async with httpx.AsyncClient(
             transport=self.transport, timeout=self.timeout, follow_redirects=False, trust_env=False
         ) as client:
@@ -179,16 +254,38 @@ class SafeFetcher:
                     raise FetchError("timeout", "The server took too long to answer.") from None
                 except httpx.HTTPError:
                     raise FetchError("connect_failed", f"Couldn't connect to {host}.") from None
+                except (httpx.InvalidURL, ValueError):
+                    raise FetchError("bad_url", "That link isn't a valid web address.") from None
                 try:
                     if response.status_code in _REDIRECTS and "location" in response.headers:
-                        current = urljoin(current, response.headers["location"])
-                        method = "GET" if response.status_code == 303 else method
+                        target = _redirect_target(current, response.headers["location"])
+                        if response.status_code == 303 and method != "HEAD":
+                            method, json, content = "GET", None, None
+                        if _origin(target) != _origin(current):
+                            if method not in ("GET", "HEAD"):
+                                raise FetchError(
+                                    "redirected", f"{host} sent the request to another site."
+                                )
+                            # Keys and tokens were meant for the first site only.
+                            headers = {
+                                k: v for k, v in (headers or {}).items() if k.lower() == "accept"
+                            }
+                        if before_redirect is not None:
+                            await before_redirect(target)
+                        current = target
                         continue
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         body.extend(chunk)
                         if len(body) > limit:
                             raise FetchError("too_large", "The response was too large.")
+                except httpx.TimeoutException:
+                    raise FetchError("timeout", "The server took too long to answer.") from None
+                except (httpx.HTTPError, httpx.StreamError):
+                    # Cut off part way, or a body that isn't what its headers say (bad gzip).
+                    raise FetchError(
+                        "bad_response", "The server's answer was broken or cut off."
+                    ) from None
                 finally:
                     await response.aclose()
                 return FetchResult(
@@ -244,15 +341,7 @@ async def robots_checker(
 
 async def robots_allows(fetcher: SafeFetcher, url: str, agent: str = ROBOTS_AGENT) -> bool:
     """RFC 9309: 4xx (or missing) robots.txt means allowed; 5xx or unreachable means disallowed."""
-    parts = urlsplit(url)
-    robots_url = urlunsplit((parts.scheme, parts.netloc, "/robots.txt", "", ""))
     try:
-        result = await fetcher.get(robots_url, max_bytes=500_000)
-    except FetchError:
+        return (await robots_checker(fetcher, url, agent))(url)
+    except ValueError:  # not a valid address
         return False
-    if 400 <= result.status < 500:
-        return True
-    if result.status >= 500 or result.status >= 300:
-        return False
-    # RFC 9309 rules: the most specific path wins (urllib.robotparser uses file order).
-    return robots.parse(result.text()).allows(agent, url)

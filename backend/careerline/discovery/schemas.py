@@ -118,6 +118,17 @@ class LabelOut(BaseModel):
     why: str = ""
 
 
+class ChangeOut(BaseModel):
+    """Something the source changed since the job was first found. ``old`` and ``new`` are
+    text ("$50-$65/hr", a title) or dates as YYYY-MM-DD; ``old`` is "" when there was none.
+    For "reopened": the day it closed, and the day it opened again."""
+
+    field: Literal["pay", "closes_on", "title", "reopened"]
+    old: str
+    new: str
+    at: datetime
+
+
 class PostingSummary(BaseModel):
     id: uuid.UUID
     title: str
@@ -143,9 +154,16 @@ class PostingSummary(BaseModel):
     checked_at: datetime | None = None
     closed_at: datetime | None = None
     closed_reason: str = ""
+    # Set when a closed job was listed again. ``changes`` is newest first, at most five.
+    reopened_at: datetime | None = None
+    changes: list[ChangeOut] = []
+    # The closing date has passed (in the user's time zone).
+    expired: bool = False
     sources: list[str]
     filter: FilterOut
     score: ScoreOut | None = None
+    # "limited" when the posting gave fewer than three requirements to go on. None: no score.
+    score_confidence: Literal["full", "limited"] | None = None
     # Employer sector (public, regulated, big_tech, private, staffing_agency) and labels
     # found in the posting (contract, eligible list, years asked...).
     sector: str = "private"
@@ -166,11 +184,22 @@ class PostingDetail(PostingSummary):
 
 class PostingList(BaseModel):
     items: list[PostingSummary]
+    # Per view, over every posting. ``total`` is for this view and search.
     counts: dict[str, int]
+    total: int
 
 
 class PostingPatch(Strict):
     status: Literal["new", "saved", "dismissed"]
+
+
+class PostingBulk(Strict):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    status: Literal["new", "saved", "dismissed"]
+
+
+class BulkOut(BaseModel):
+    updated: int
 
 
 class ImportIn(Strict):

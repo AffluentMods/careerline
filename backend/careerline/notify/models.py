@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,7 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from careerline.db import Base, UUIDPk
 from careerline.security import contexts
 
-KINDS = ("digest", "matches", "closing", "test")
+KINDS = ("digest", "matches", "closing", "interview", "alert", "test")
 CHANNELS = ("email", "ntfy", "webhook")
 WEBHOOK_KINDS = ("discord", "slack", "generic")
 
@@ -36,6 +37,7 @@ class NotificationSettings(Base):
     __table_args__ = (
         CheckConstraint("digest_hour BETWEEN 0 AND 23", name="digest_hour_range"),
         CheckConstraint("match_min_score BETWEEN 0 AND 100", name="match_min_score_range"),
+        CheckConstraint("interview_lead_minutes BETWEEN 15 AND 1440", name="interview_lead_range"),
         CheckConstraint(
             "webhook_kind IN ('discord', 'slack', 'generic')", name="webhook_kind_allowed"
         ),
@@ -58,6 +60,17 @@ class NotificationSettings(Base):
         Boolean, default=True, server_default=true(), nullable=False
     )
     last_closing_on: Mapped[date | None] = mapped_column(Date)
+    # An alert this many minutes before an interview or a reminder that has a time.
+    interviews_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+    interview_lead_minutes: Mapped[int] = mapped_column(
+        Integer, default=60, server_default=text("60"), nullable=False
+    )
+    # The digest lists jobs that reopened, added pay, or moved their closing date.
+    changes_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
 
     email_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     email_to_enc: Mapped[str | None] = mapped_column(Text)
