@@ -1,35 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { ExternalIcon } from "../../components/icons";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { ReadyRows } from "../../components/ReadyRows";
-import { FullPageLoader, Notice } from "../../components/ui";
-import { errorMessage } from "../../lib/api";
+import { FullPageLoader } from "../../components/ui";
 import { signed, usePosting, type PostingDetail, type ScoreDetail } from "../../lib/discovery";
 import { webHref } from "../../lib/links";
 import { formatAgo, sentenceCase } from "../../lib/tracker";
 import {
-  DismissButton,
   FilteredNote,
   FreshnessNote,
+  PostingActions,
   postingByline,
+  PostingChanges,
   PostingFacts,
   PostingLabels,
-  SaveButton,
   ScoreBadge,
-  TrackButton,
   WhyItFits,
 } from "./posting-parts";
 
+/** The list the user came from, with its search and its place. */
+export interface PostingFrom {
+  from: string;
+  label: string;
+}
+
 export function PostingPage() {
   const { id = "" } = useParams();
+  const came = useLocation().state as PostingFrom | null;
   const posting = usePosting(id);
   if (posting.isPending) return <FullPageLoader />;
   return (
     <div className="page">
-      <Link to="/jobs/matches" className="back-link">
-        Back to matches
+      <Link to={came?.from ?? "/jobs/matches"} className="back-link">
+        Back to {came?.label ?? "matches"}
       </Link>
-      {posting.isError ? <Notice>{errorMessage(posting.error)}</Notice> : <PostingView p={posting.data} />}
+      <StaleNotice query={posting} />
+      {posting.data ? (
+        <PostingView p={posting.data} />
+      ) : (
+        <LoadError error={posting.error} onRetry={posting.refetch} />
+      )}
     </div>
   );
 }
@@ -39,7 +50,7 @@ function PostingView({ p }: { p: PostingDetail }) {
   return (
     <>
       <header className="page-head ruled posting-head">
-        <ScoreBadge score={p.score} />
+        <ScoreBadge posting={p} />
         <div className="grow stack-sm">
           <div>
             <h1>{p.title}</h1>
@@ -48,16 +59,14 @@ function PostingView({ p }: { p: PostingDetail }) {
           <PostingLabels labels={p.labels} />
           <FreshnessNote posting={p} />
         </div>
-        <div className="page-actions">
+        <div className="posting-do">
+          <PostingActions posting={p} />
           {p.url ? (
             <a className="btn btn-ghost" href={webHref(p.url)} target="_blank" rel="noopener noreferrer">
               <ExternalIcon />
               Open original
             </a>
           ) : null}
-          <DismissButton posting={p} />
-          <SaveButton posting={p} />
-          <TrackButton posting={p} />
         </div>
       </header>
 
@@ -66,6 +75,7 @@ function PostingView({ p }: { p: PostingDetail }) {
           <div className="stack">
             <FilteredNote posting={p} />
             <PostingFacts posting={p} />
+            <PostingChanges posting={p} />
           </div>
           <section className="sec stack-sm">
             <h2>Description</h2>

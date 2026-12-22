@@ -154,8 +154,24 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--warn);
+  background: var(--side-warn);
+}
+/* Says in words what the dot is about. */
+.nav-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   margin-left: auto;
+  color: var(--side-warn);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.more-link .nav-warn {
+  color: var(--warn);
+}
+.more-link .dot {
+  background: var(--warn);
 }
 .sidebar-foot {
   margin-top: auto;
@@ -387,7 +403,8 @@
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 70;
+  /* Above an open panel: what it says is often about that panel. */
+  z-index: 85;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -415,11 +432,8 @@
   border-radius: 4px;
   font: inherit;
   font-weight: 600;
-  color: var(--accent-hover);
+  color: var(--toast-link);
   cursor: pointer;
-}
-:root[data-theme="dark"] .toast-action {
-  color: var(--accent);
 }
 .toast-action:hover {
   text-decoration: underline;
@@ -674,6 +688,15 @@
   .phone-nav-item.active {
     color: var(--accent);
     font-weight: 680;
+  }
+  .toast-stack {
+    left: 14px;
+    right: 14px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    max-width: none;
+  }
+  .toast-action {
+    min-height: 36px;
   }
   .account-menu {
     left: auto;

@@ -439,6 +439,7 @@ describe("employer types and score adjustments", () => {
           sources: [],
           filter: { passed: true, reasons: [], preferred: false, pay_vs_target: null, distance_miles: null },
           score: { score: 79, method: "rules", summary: "", stale: false, base: 72, adjustments },
+          score_confidence: "full",
           sector: "public",
           labels: [
             { key: "public", text: "Public employer", tone: "good", why: "from the built-in employer list" },

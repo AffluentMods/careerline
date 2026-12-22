@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
+import { DraftNotice } from "../../components/FormExtras";
 import { Button, Field, Notice, SelectField, TextAreaField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import {
   centsToInput,
   parseMoney,
@@ -15,19 +17,23 @@ import {
   type WorkMode,
   localToday,
 } from "../../lib/tracker";
+import { useLeave } from "../../lib/unsaved";
 
 export type ApplicationSubmit = ApplicationFields & { stage?: Stage };
 
-interface Props {
+interface Props<T> {
   initial?: Application;
   withStage?: boolean;
   submitLabel: string;
-  onSubmit: (body: ApplicationSubmit) => Promise<unknown>;
+  onSubmit: (body: ApplicationSubmit) => Promise<T>;
+  /** After saving, once the form has nothing unsaved any more. */
+  onSaved: (result: T) => void;
   onCancel: () => void;
 }
 
-export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onCancel }: Props) {
-  const [v, setV] = useState({
+export function ApplicationForm<T>({ initial, withStage, submitLabel, onSubmit, onSaved, onCancel }: Props<T>) {
+  const leave = useLeave();
+  const draft = useDraft(`application-${initial?.id ?? "new"}`, {
     title: initial?.title ?? "",
     company: initial?.company ?? "",
     location: initial?.location ?? "",
@@ -44,9 +50,10 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
     priority: initial?.priority ?? "normal",
     stage: "saved" as Stage,
   });
+  const v = draft.value;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof v) => (value: string) => setV((cur) => ({ ...cur, [k]: value }));
+  const set = (k: keyof typeof v) => (value: string) => draft.set((cur) => ({ ...cur, [k]: value }));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -64,7 +71,7 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
     setBusy(true);
     setError(null);
     try {
-      await onSubmit({
+      const result = await onSubmit({
         title: v.title.trim(),
         company: v.company.trim(),
         location: v.location.trim(),
@@ -82,6 +89,8 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
         priority: v.priority as Priority,
         ...(withStage ? { stage: v.stage } : {}),
       });
+      draft.done();
+      onSaved(result);
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -90,6 +99,7 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
 
   return (
     <form className="stack" onSubmit={submit}>
+      <DraftNotice draft={draft} />
       <div className="form-grid">
         <Field label="Job title" required maxLength={200} value={v.title} onChange={(e) => set("title")(e.target.value)} />
         <Field label="Company (optional)" maxLength={200} value={v.company} onChange={(e) => set("company")(e.target.value)} />
@@ -182,7 +192,7 @@ export function ApplicationForm({ initial, withStage, submitLabel, onSubmit, onC
         <Button type="submit" busy={busy}>
           {submitLabel}
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <Button type="button" variant="ghost" onClick={() => leave(onCancel)}>
           Cancel
         </Button>
       </div>

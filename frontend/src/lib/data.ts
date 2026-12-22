@@ -19,6 +19,12 @@ export interface BackupStatus {
   last_job_status: string | null;
   last_job_error: string;
   last_job_at: string | null;
+  last_success_at?: string | null;
+  /** No good backup for longer than expected. */
+  stale?: boolean;
+  /** A second folder every backup is copied to. */
+  copy_directory?: string;
+  copy_error?: string;
 }
 
 export const IMPORT_LIMIT_MB = 300;

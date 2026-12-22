@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Discovery client: job sources, postings, filters. */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
 export interface FieldSpec {
@@ -67,6 +67,14 @@ export interface FilterResult {
   distance_miles: number | null;
 }
 
+/** Something about the posting that changed since it was first found. */
+export interface PostingChange {
+  field: "pay" | "closes_on" | "title" | "reopened";
+  old: string | null;
+  new: string | null;
+  at: string;
+}
+
 /** A change to the fit score from the employer's sector or the posting's details. */
 export interface Adjustment {
   key: string;
@@ -125,6 +133,14 @@ export interface Posting {
   score: Score | null;
   sector: Sector;
   labels: PostingLabel[];
+  /** The closing date has passed. */
+  expired?: boolean;
+  /** When a posting that had closed was found open again. */
+  reopened_at?: string | null;
+  /** Newest first. */
+  changes?: PostingChange[];
+  /** "limited": the posting lists too few requirements for a sure score. */
+  score_confidence?: "full" | "limited" | null;
 }
 
 export interface ScoreItem {
@@ -157,6 +173,8 @@ export type View = "matches" | "filtered" | "saved" | "closed" | "dismissed" | "
 export interface PostingList {
   items: Posting[];
   counts: Record<View, number>;
+  /** How many there are for this view and search, loaded or not. */
+  total?: number;
 }
 
 export interface Filters {
@@ -216,7 +234,7 @@ export const discoveryKeys = {
   all: ["discovery"] as const,
   adapters: ["discovery", "adapters"] as const,
   sources: ["discovery", "sources"] as const,
-  postings: (view: View) => ["discovery", "postings", view] as const,
+  postings: (view: View, q = "") => ["discovery", "postings", view, q] as const,
   posting: (id: string) => ["discovery", "posting", id] as const,
   filters: ["discovery", "filters"] as const,
   scoring: ["discovery", "scoring"] as const,
@@ -285,8 +303,39 @@ export function useSources() {
   });
 }
 
-export function usePostings(view: View) {
-  return useQuery({ queryKey: discoveryKeys.postings(view), queryFn: () => api<PostingList>(`/discovery/postings?view=${view}`) });
+const PAGE = 200;
+
+/** One view of the postings, loaded a page at a time. The search runs on the server. */
+export function usePostings(view: View, q = "") {
+  return useInfiniteQuery({
+    queryKey: discoveryKeys.postings(view, q),
+    queryFn: ({ pageParam }) => {
+      const search = q ? `&q=${encodeURIComponent(q)}` : "";
+      const from = pageParam ? `&offset=${pageParam}` : "";
+      return api<PostingList>(`/discovery/postings?view=${view}${search}&limit=${PAGE}${from}`);
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length && loaded < (last.total ?? 0) ? loaded : undefined;
+    },
+    select: (data): PostingList => {
+      const last = data.pages[data.pages.length - 1]!;
+      // A posting that moved between two pages must not show twice.
+      const byId = new Map(data.pages.flatMap((p) => p.items).map((p) => [p.id, p]));
+      const items = [...byId.values()];
+      return { items, counts: last.counts, total: last.total ?? items.length };
+    },
+    // While the user types, the list keeps showing the last answer for this view.
+    placeholderData: (previous, query) => (query?.queryKey[2] === view ? keepPreviousData(previous) : undefined),
+  });
+}
+
+/** Too few requirements in the posting for a sure score. */
+export function isLimited(p: Pick<Posting, "score_confidence"> & { score_detail?: ScoreDetail | null }): boolean {
+  if (p.score_confidence) return p.score_confidence === "limited";
+  const d = p.score_detail;
+  return Boolean(d && d.matched.length + d.gaps.length < 3);
 }
 
 export function usePosting(id: string) {
@@ -295,6 +344,19 @@ export function usePosting(id: string) {
 
 export function useFilters() {
   return useQuery({ queryKey: discoveryKeys.filters, queryFn: () => api<Filters>("/discovery/filters") });
+}
+
+/** The server takes up to 200 at a time. */
+async function bulkSet(ids: string[], status: "new" | "saved" | "dismissed"): Promise<{ updated: number }> {
+  let updated = 0;
+  for (let i = 0; i < ids.length; i += 200) {
+    const res = await api<{ updated: number }>("/discovery/postings/bulk", {
+      method: "POST",
+      body: { ids: ids.slice(i, i + 200), status },
+    });
+    updated += res.updated;
+  }
+  return { updated };
 }
 
 export function useDiscoveryMutations() {
@@ -327,6 +389,10 @@ export function useDiscoveryMutations() {
         api<PostingDetail>(`/discovery/postings/${id}`, { method: "PATCH", body: { status } }),
       onSuccess,
     }),
+    bulkStatus: useMutation({
+      mutationFn: ({ ids, status }: { ids: string[]; status: "new" | "saved" | "dismissed" }) => bulkSet(ids, status),
+      onSuccess,
+    }),
     track: useMutation({
       mutationFn: (id: string) => api<PostingDetail>(`/discovery/postings/${id}/track`, { method: "POST" }),
       onSuccess,
@@ -343,14 +409,20 @@ export function useDiscoveryMutations() {
     saveScoring: useMutation({
       mutationFn: (body: { weights: Record<WeightKey, number>; employers: EmployerEntry[] }) =>
         api<Scoring>("/discovery/scoring", { method: "PUT", body }),
-      onSuccess,
+      onSuccess: (saved) => {
+        qc.setQueryData(discoveryKeys.scoring, saved);
+        onSuccess();
+      },
     }),
     classify: useMutation({
       mutationFn: (name: string) => api<SectorGuess>("/discovery/scoring/classify", { method: "POST", body: { name } }),
     }),
     saveFilters: useMutation({
       mutationFn: (body: Filters) => api<Filters>("/discovery/filters", { method: "PUT", body }),
-      onSuccess,
+      onSuccess: (saved) => {
+        qc.setQueryData(discoveryKeys.filters, saved);
+        onSuccess();
+      },
     }),
   };
 }

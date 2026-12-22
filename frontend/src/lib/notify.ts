@@ -53,6 +53,9 @@ export interface NotifySettings {
   matches_enabled: boolean;
   match_min_score: number;
   closing_enabled: boolean;
+  interviews_enabled?: boolean;
+  interview_lead_minutes?: number;
+  changes_enabled?: boolean;
   email_enabled: boolean;
   email_to: string;
   email_available: boolean;
@@ -79,6 +82,9 @@ export interface NotifyInput {
   matches_enabled: boolean;
   match_min_score: number;
   closing_enabled: boolean;
+  interviews_enabled?: boolean;
+  interview_lead_minutes?: number;
+  changes_enabled?: boolean;
   email_enabled: boolean;
   email_to?: string;
   ntfy_enabled: boolean;
@@ -93,7 +99,7 @@ export interface NotifyInput {
 
 export interface LogEntry {
   id: string;
-  kind: "digest" | "matches" | "closing" | "test";
+  kind: "digest" | "matches" | "closing" | "interview" | "alert" | "test";
   channel: Channel;
   ok: boolean;
   title: string;
@@ -119,16 +125,23 @@ export function hourLabel(h: number): string {
   return new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
-/** Build the request: only send secret fields the user actually changed. */
+/**
+ * Build the request: only send secret fields the user actually changed. Saved secrets are never shown,
+ * so an empty box means "leave it as it is". Removing one is its own button, listed in `removed`.
+ */
 export function toInput(
   form: Omit<NotifyInput, "email_to" | "ntfy_url" | "ntfy_token" | "webhook_url" | "smtp">,
   edits: { email_to?: string; ntfy_url?: string; ntfy_token?: string; webhook_url?: string },
+  removed: ("ntfy_token" | "webhook_url")[] = [],
 ): NotifyInput {
   const out: NotifyInput = { ...form };
   for (const key of ["email_to", "ntfy_url", "ntfy_token", "webhook_url"] as const) {
     const v = edits[key];
-    if (v !== undefined) out[key] = v.trim();
+    if (v === undefined) continue;
+    const secret = key === "ntfy_token" || key === "webhook_url";
+    if (v.trim() || !secret) out[key] = v.trim();
   }
+  for (const key of removed) out[key] = "";
   return out;
 }
 

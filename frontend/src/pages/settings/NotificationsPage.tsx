@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type FormEvent } from "react";
+import { memo, useCallback, useState, type FormEvent } from "react";
+import { SaveBar } from "../../components/FormExtras";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Button, Field, FullPageLoader, Notice, RadioRows, SelectField, SettingRow, Switch } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import { webHref } from "../../lib/links";
 import {
   browserTimeZone,
@@ -20,6 +23,7 @@ import {
   type WebhookKind,
 } from "../../lib/notify";
 import { formatAgo } from "../../lib/tracker";
+import { useUnsaved } from "../../lib/unsaved";
 import { SettingsLayout } from "./SettingsLayout";
 
 const CHANNEL_NAME: Record<Channel, string> = { email: "email", ntfy: "ntfy", webhook: "the webhook" };
@@ -27,6 +31,8 @@ const KIND_NAME: Record<string, string> = {
   digest: "Digest",
   matches: "Job matches",
   closing: "Closing soon",
+  interview: "Interview alert",
+  alert: "Alert",
   test: "Test",
 };
 
@@ -38,7 +44,8 @@ export function NotificationsPage() {
       sub={`Sent only to the places you set here.${settings.data?.demo ? " Turned off in demo mode." : ""}`}
     >
       {settings.isPending ? <FullPageLoader /> : null}
-      {settings.isError ? <Notice>{errorMessage(settings.error)}</Notice> : null}
+      {settings.isError && !settings.data ? <LoadError error={settings.error} onRetry={settings.refetch} /> : null}
+      <StaleNotice query={settings} />
       {settings.data ? <NotifyForm initial={settings.data} /> : null}
       <Log />
     </SettingsLayout>
@@ -56,6 +63,18 @@ function supportedZones(): string[] {
 function zones(current: string): string[] {
   return Array.from(new Set([current, "UTC", ...supportedZones()]));
 }
+
+/** Hundreds of zones, so typing elsewhere in the form must not build this list again. */
+const TimeZone = memo(function TimeZone({ value, onPick }: { value: string; onPick: (zone: string) => void }) {
+  return (
+    <SelectField
+      label="Time zone"
+      value={value}
+      options={zones(value).map((z) => ({ value: z, label: z.replaceAll("_", " ") }))}
+      onChange={(e) => onPick(e.target.value)}
+    />
+  );
+});
 
 type SmtpForm = Omit<SmtpInput, "password">;
 
@@ -98,30 +117,67 @@ export function smtpInput(
   return out;
 }
 
+type Secret = "ntfy_token" | "webhook_url";
+const NO_SECRETS = { ntfy_token: "", webhook_url: "", smtp_password: "" };
+
+const LEAD_TIMES = [
+  [15, "15 minutes"],
+  [30, "30 minutes"],
+  [60, "1 hour"],
+  [120, "2 hours"],
+  [180, "3 hours"],
+  [1440, "1 day"],
+] as const;
+
+export function leadOptions(current: number): { value: string; label: string }[] {
+  const all: [number, string][] = LEAD_TIMES.map(([n, label]) => [n, label]);
+  if (!all.some(([n]) => n === current)) all.push([current, `${current} minutes`]);
+  return all.sort((a, b) => a[0] - b[0]).map(([n, label]) => ({ value: String(n), label: `${label} before` }));
+}
+
+/** The settings as the form shows them. Saved secrets never come back from the server. */
+function toForm(s: NotifySettings) {
+  const fresh = !s.digest_enabled && !s.matches_enabled && s.timezone === "UTC";
+  return {
+    form: {
+      timezone: fresh ? browserTimeZone() : s.timezone,
+      digest_enabled: s.digest_enabled,
+      digest_hour: s.digest_hour,
+      matches_enabled: s.matches_enabled,
+      match_min_score: s.match_min_score,
+      closing_enabled: s.closing_enabled,
+      ...(s.interviews_enabled === undefined
+        ? {}
+        : { interviews_enabled: s.interviews_enabled, interview_lead_minutes: s.interview_lead_minutes ?? 60 }),
+      ...(s.changes_enabled === undefined ? {} : { changes_enabled: s.changes_enabled }),
+      email_enabled: s.email_enabled,
+      ntfy_enabled: s.ntfy_enabled,
+      webhook_enabled: s.webhook_enabled,
+      webhook_kind: s.webhook_kind,
+    } as Omit<NotifyInput, "email_to" | "ntfy_url" | "ntfy_token" | "webhook_url" | "smtp">,
+    email_to: s.email_to,
+    ntfy_url: s.ntfy_url,
+    smtp: blankSmtp(s),
+    smtpMode: (s.email_server === "own" || !s.server_smtp ? "own" : "server") as "server" | "own",
+  };
+}
+
 function NotifyForm({ initial }: { initial: NotifySettings }) {
   const m = useNotifyMutations();
-  const fresh = !initial.digest_enabled && !initial.matches_enabled && initial.timezone === "UTC";
-  const [form, setForm] = useState({
-    timezone: fresh ? browserTimeZone() : initial.timezone,
-    digest_enabled: initial.digest_enabled,
-    digest_hour: initial.digest_hour,
-    matches_enabled: initial.matches_enabled,
-    match_min_score: initial.match_min_score,
-    closing_enabled: initial.closing_enabled,
-    email_enabled: initial.email_enabled,
-    ntfy_enabled: initial.ntfy_enabled,
-    webhook_enabled: initial.webhook_enabled,
-    webhook_kind: initial.webhook_kind,
-  });
-  const [edits, setEdits] = useState<{ email_to?: string; ntfy_url?: string; ntfy_token?: string; webhook_url?: string }>(
-    {},
-  );
-  const [smtpMode, setSmtpMode] = useState<"server" | "own">(
-    initial.email_server === "own" || !initial.server_smtp ? "own" : "server",
-  );
-  const [smtp, setSmtp] = useState<SmtpForm>(() => blankSmtp(initial));
-  const [smtpPassword, setSmtpPassword] = useState<string | undefined>(undefined);
-  const [smtpDirty, setSmtpDirty] = useState(false);
+  const start = toForm(initial);
+  // Addresses here work like passwords for whoever reads them, so no copy is kept in the browser.
+  const draft = useDraft(null, start);
+  const { form, smtp, smtpMode } = draft.value;
+  const [secrets, setSecrets] = useState(NO_SECRETS);
+  const [removed, setRemoved] = useState<Secret[]>([]);
+  const secretsChanged = Object.values(secrets).some(Boolean) || removed.length > 0;
+  const forgetSecrets = () => {
+    setSecrets(NO_SECRETS);
+    setRemoved([]);
+  };
+  const { release } = useUnsaved(secretsChanged, forgetSecrets);
+  // Every change needs a save before a test, or the test would use the old settings.
+  const unsaved = draft.dirty || secretsChanged;
   const [saved, setSaved] = useState(false);
   const [sending, setSending] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
@@ -130,41 +186,57 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
     ok: boolean;
     error: string | null;
   } | null>(null);
+  const [portText, setPortText] = useState(String(smtp.port));
 
-  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => {
-    setForm({ ...form, [k]: v });
+  const change = (patch: Partial<typeof draft.value>) => {
     setSaved(false);
+    draft.set((cur) => ({ ...cur, ...patch }));
   };
-  const edit = (k: keyof typeof edits, v: string) => {
-    setEdits({ ...edits, [k]: v });
+  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => change({ form: { ...form, [k]: v } });
+  const { set: setDraft } = draft;
+  const setZone = useCallback(
+    (timezone: string) => {
+      setSaved(false);
+      setDraft((cur) => ({ ...cur, form: { ...cur.form, timezone } }));
+    },
+    [setDraft],
+  );
+  const editSmtp = (patch: Partial<SmtpForm>) => change({ smtp: { ...smtp, ...patch } });
+  const editSecret = (k: keyof typeof secrets, v: string) => {
     setSaved(false);
+    setSecrets((cur) => ({ ...cur, [k]: v }));
+    setRemoved((cur) => cur.filter((r) => r !== k));
   };
-  const editSmtp = (patch: Partial<SmtpForm>) => {
-    setSmtp({ ...smtp, ...patch });
-    setSmtpDirty(true);
+  const removeSecret = (k: Secret) => {
     setSaved(false);
+    setSecrets((cur) => ({ ...cur, [k]: "" }));
+    setRemoved((cur) => [...cur, k]);
   };
   const kindHint = WEBHOOK_KINDS.find((k) => k.value === form.webhook_kind)?.hint;
   const noChannel = !form.email_enabled && !form.ntfy_enabled && !form.webhook_enabled;
   const hadOwn = initial.email_server === "own";
-  // Switching back to the server's mail server removes your own, so it needs a save.
-  const unsaved =
-    Object.keys(edits).length > 0 || smtpDirty || Boolean(smtpPassword) || (smtpMode === "server" && hadOwn);
-  const [portText, setPortText] = useState(String(smtp.port));
   const preset = SMTP_PRESETS.find((p) => p.host === smtp.host.trim().toLowerCase());
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    const body: NotifyInput = toInput(form, edits);
-    const server = smtpInput(smtpMode, smtp, smtpPassword, hadOwn, smtpDirty || Boolean(smtpPassword));
+    const { email_to, ntfy_url } = draft.value;
+    const edits = {
+      ...(email_to !== start.email_to ? { email_to } : {}),
+      ...(ntfy_url !== start.ntfy_url ? { ntfy_url } : {}),
+      ntfy_token: secrets.ntfy_token,
+      webhook_url: secrets.webhook_url,
+    };
+    const body: NotifyInput = toInput(form, edits, removed);
+    const smtpDirty = JSON.stringify(smtp) !== JSON.stringify(start.smtp) || Boolean(secrets.smtp_password);
+    const server = smtpInput(smtpMode, smtp, secrets.smtp_password, hadOwn, smtpDirty);
     if (server) body.smtp = server;
     try {
-      const out = await m.save.mutateAsync(body);
-      setEdits({});
-      setSmtp(blankSmtp(out));
-      setPortText(String(out.smtp?.port ?? 587));
-      setSmtpPassword(undefined);
-      setSmtpDirty(false);
+      const out = toForm(await m.save.mutateAsync(body));
+      release();
+      forgetSecrets();
+      draft.done(out);
+      draft.set(out);
+      setPortText(String(out.smtp.port));
       setSaved(true);
     } catch {
       // shown below
@@ -212,8 +284,8 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
                 label="Send to"
                 type="email"
                 autoComplete="email"
-                value={edits.email_to ?? initial.email_to}
-                onChange={(e) => edit("email_to", e.target.value)}
+                value={draft.value.email_to}
+                onChange={(e) => change({ email_to: e.target.value })}
               />
               {initial.server_smtp ? (
                 <RadioRows
@@ -224,10 +296,7 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
                     { value: "server", label: "This server's mail server", hint: "Set up by the server owner" },
                     { value: "own", label: "My own email account" },
                   ]}
-                  onChange={(mode) => {
-                    setSmtpMode(mode);
-                    setSaved(false);
-                  }}
+                  onChange={(mode) => change({ smtpMode: mode })}
                 />
               ) : (
                 <p className="muted">
@@ -304,11 +373,8 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
                           "Stored encrypted. Never shown again or written to logs."
                         )
                       }
-                      value={smtpPassword ?? ""}
-                      onChange={(e) => {
-                        setSmtpPassword(e.target.value);
-                        setSaved(false);
-                      }}
+                      value={secrets.smtp_password}
+                      onChange={(e) => editSecret("smtp_password", e.target.value)}
                     />
                     <Field
                       label="Send from (optional)"
@@ -340,8 +406,8 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
                 label="Topic address"
                 placeholder="https://ntfy.sh/your-private-topic"
                 hint="Your server and topic. Pick a long, hard-to-guess topic name: anyone who knows it can read your notifications."
-                value={edits.ntfy_url ?? initial.ntfy_url}
-                onChange={(e) => edit("ntfy_url", e.target.value)}
+                value={draft.value.ntfy_url}
+                onChange={(e) => change({ ntfy_url: e.target.value })}
               />
               <Field
                 label="Access token (optional)"
@@ -349,14 +415,16 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
                 autoComplete="off"
                 hint="An ntfy access token (tk_...), or username:password."
                 placeholder={initial.has_ntfy_token ? "Saved. Type to replace it." : ""}
-                value={edits.ntfy_token ?? ""}
-                onChange={(e) => edit("ntfy_token", e.target.value)}
+                value={secrets.ntfy_token}
+                onChange={(e) => editSecret("ntfy_token", e.target.value)}
               />
-              {initial.has_ntfy_token && edits.ntfy_token === undefined ? (
-                <button type="button" className="link-btn" onClick={() => edit("ntfy_token", "")}>
-                  Remove saved token
-                </button>
-              ) : null}
+              <RemoveSaved
+                what="token"
+                saved={initial.has_ntfy_token}
+                removed={removed.includes("ntfy_token")}
+                onRemove={() => removeSecret("ntfy_token")}
+                onKeep={() => editSecret("ntfy_token", "")}
+              />
               {sendButtons("ntfy")}
             </div>
           ) : null}
@@ -384,8 +452,15 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
                 autoComplete="off"
                 hint={kindHint}
                 placeholder={initial.webhook_hint ? `Saved (${initial.webhook_hint}). Paste to replace it.` : ""}
-                value={edits.webhook_url ?? ""}
-                onChange={(e) => edit("webhook_url", e.target.value)}
+                value={secrets.webhook_url}
+                onChange={(e) => editSecret("webhook_url", e.target.value)}
+              />
+              <RemoveSaved
+                what="address"
+                saved={Boolean(initial.webhook_hint)}
+                removed={removed.includes("webhook_url")}
+                onRemove={() => removeSecret("webhook_url")}
+                onKeep={() => editSecret("webhook_url", "")}
               />
               {sendButtons("webhook")}
             </div>
@@ -420,12 +495,7 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
               options={Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: hourLabel(h) }))}
               onChange={(e) => set("digest_hour", Number(e.target.value))}
             />
-            <SelectField
-              label="Time zone"
-              value={form.timezone}
-              options={zones(form.timezone).map((z) => ({ value: z, label: z.replaceAll("_", " ") }))}
-              onChange={(e) => set("timezone", e.target.value)}
-            />
+            <TimeZone value={form.timezone} onPick={setZone} />
           </div>
         ) : null}
         <Switch
@@ -457,22 +527,84 @@ function NotifyForm({ initial }: { initial: NotifySettings }) {
           checked={form.closing_enabled}
           onChange={(on) => set("closing_enabled", on)}
         />
+        {form.changes_enabled === undefined ? null : (
+          <Switch
+            label="Changes to jobs you follow"
+            hint="The digest lists jobs that reopened, added pay, or moved their closing date"
+            checked={form.changes_enabled}
+            onChange={(on) => set("changes_enabled", on)}
+          />
+        )}
+        {form.interviews_enabled === undefined ? null : (
+          <>
+            <Switch
+              label="Interviews and timed reminders"
+              hint="An alert before anything on your agenda that has a time"
+              checked={form.interviews_enabled}
+              onChange={(on) => set("interviews_enabled", on)}
+            />
+            {form.interviews_enabled ? (
+              <div className="narrow">
+                <SelectField
+                  label="Alert me"
+                  value={String(form.interview_lead_minutes ?? 60)}
+                  options={leadOptions(form.interview_lead_minutes ?? 60)}
+                  onChange={(e) => set("interview_lead_minutes", Number(e.target.value))}
+                />
+              </div>
+            ) : null}
+          </>
+        )}
       </SettingRow>
 
       {m.save.error ? <Notice>{errorMessage(m.save.error)}</Notice> : null}
-      <div className="settings-save">
-        <Button type="submit" busy={m.save.isPending} disabled={initial.demo && !noChannel}>
-          Save notifications
-        </Button>
-        <span className="muted" role="status">
-          {saved
-            ? "Saved."
-            : (form.digest_enabled || form.matches_enabled || form.closing_enabled) && noChannel
-              ? "Turn on at least one place to send to."
-              : ""}
-        </span>
-      </div>
+      {(form.digest_enabled || form.matches_enabled || form.closing_enabled) && noChannel ? (
+        <p className="muted">Turn on at least one place to send to.</p>
+      ) : null}
+      <SaveBar
+        dirty={unsaved}
+        busy={m.save.isPending}
+        disabled={initial.demo && !noChannel}
+        label="Save notifications"
+        saved={saved ? "Saved." : null}
+        onDiscard={() => {
+          draft.reset();
+          forgetSecrets();
+          setPortText(String(start.smtp.port));
+        }}
+      />
     </form>
+  );
+}
+
+/** Emptying a box keeps what's saved, so removing it is its own button. */
+function RemoveSaved({
+  what,
+  saved,
+  removed,
+  onRemove,
+  onKeep,
+}: {
+  what: string;
+  saved: boolean;
+  removed: boolean;
+  onRemove: () => void;
+  onKeep: () => void;
+}) {
+  if (!saved) return null;
+  return removed ? (
+    <p className="muted small" role="status">
+      The saved {what} is removed when you save.{" "}
+      <button type="button" className="link-btn" onClick={onKeep}>
+        Keep it
+      </button>
+    </p>
+  ) : (
+    <div>
+      <button type="button" className="link-btn" onClick={onRemove}>
+        Remove saved {what}
+      </button>
+    </div>
   );
 }
 

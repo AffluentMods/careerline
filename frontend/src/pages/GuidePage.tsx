@@ -68,7 +68,7 @@ const STEPS: Step[] = [
     points: [
       "Best fits are at the top. The number is how well your verified facts cover the job's requirements.",
       "Set pay, places and words to avoid in Search setup, so you only see what you'd take.",
-      "Save the good ones, dismiss the rest. Duplicates from different sources are merged.",
+      `"Save for later" keeps the good ones, Dismiss hides the rest. Duplicates from different sources are merged.`,
     ],
   },
   {
@@ -81,7 +81,7 @@ const STEPS: Step[] = [
     points: [
       "See which requirements you meet (with the facts that prove it) and which are gaps.",
       "Red flags like unpaid trials or fees are called out.",
-      "Track it to move it into your pipeline, and write a resume for it.",
+      `Choose "I'm applying" to put it in your tracker, then write a resume for it.`,
     ],
   },
   {
@@ -92,7 +92,8 @@ const STEPS: Step[] = [
     to: "/materials",
     action: "Open materials",
     points: [
-      "Every line is backed by a verified fact. Anything that isn't is marked, and you can't download until you fix it.",
+      "Every line is backed by a verified fact. Anything that isn't is marked, and you can't download until you check it.",
+      "Add, hide, move or reword lines for this one job. Your vault stays as it is.",
       "With AI on, a second pass reviews it like a recruiter and tightens weak lines (only with things your facts support).",
       "Run the screening software check: it reads the file the way screening software does and shows which of the job's keywords you cover.",
     ],
@@ -106,7 +107,7 @@ const STEPS: Step[] = [
     action: "Open the tracker",
     points: [
       "Drag cards from Saved to Applied, Interviewing, and Offer, or use the menu on a card. Each keeps its timeline, files, and contacts.",
-      "Attach the exact resume you sent, so you know what they read before an interview.",
+      "When you move a job to Applied, keep a copy of the resume you sent, so you know what they read before an interview.",
     ],
   },
   {
@@ -131,6 +132,7 @@ const STEPS: Step[] = [
     action: "Prepare",
     points: [
       "Likely questions for that job, each matched to one of your stories.",
+      "No story for a question yet? Write one right there.",
       "With AI on, do a practice interview and get feedback on each answer.",
     ],
   },

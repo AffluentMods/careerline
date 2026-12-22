@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { AiError } from "../../components/AiError";
+import { DraftNotice } from "../../components/FormExtras";
 import { MicIcon, PlusIcon } from "../../components/icons";
+import { LoadError, Placeholder, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
 import { PageHead } from "../../components/PageHead";
+import { PickJob } from "../../components/PickJob";
 import {
   Button,
   ConfirmRow,
@@ -13,6 +17,7 @@ import {
   SlideDrawer,
   TextAreaField,
 } from "../../components/ui";
+import { useToast } from "../../components/Toast";
 import { useAiSettings } from "../../lib/ai";
 import { errorMessage } from "../../lib/api";
 import {
@@ -26,10 +31,12 @@ import {
   type Prep,
   type Question,
 } from "../../lib/assistant";
-import { formatAgo, nextStepLine, useApplications, type ApplicationSummary } from "../../lib/tracker";
+import { useDraft } from "../../lib/drafts";
+import { formatAgo, formatAgoTime, nextStepLine, useApplications, type ApplicationSummary } from "../../lib/tracker";
 import { useWide } from "../../lib/useWide";
-import { useStories, type Story } from "../../lib/vault";
-import { StoryFacts } from "../vault/StoriesTab";
+import { useEntries, useStories, type Story } from "../../lib/vault";
+import { groupVersions, jobKey } from "../../lib/versions";
+import { StoryFacts, StoryForm } from "../vault/StoriesTab";
 
 // --- pure helpers (unit tested) ----------------------------------------------------------
 
@@ -90,8 +97,9 @@ export function InterviewHomePage() {
   const m = useInterviewMutations();
   const navigate = useNavigate();
   const [reading, setReading] = useState<Story | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const items = preps.data ?? [];
+  const groups = groupVersions(items, jobKey);
   const next = preps.data ? nextInterview(apps.data ?? []) : undefined;
   const ready = next ? prepFor(next, items) : undefined;
 
@@ -115,13 +123,14 @@ export function InterviewHomePage() {
             : "Likely questions for your jobs, matched to your own stories."
         }
         actions={
-          <Link className="btn btn-primary" to="/jobs/matches">
+          <Button onClick={() => setPicking(true)}>
             <PlusIcon />
             Prepare for a job
-          </Link>
+          </Button>
         }
       />
-      {m.createPrep.error ? <Notice>{errorMessage(m.createPrep.error)}</Notice> : null}
+      {m.createPrep.error && !picking ? <AiError error={m.createPrep.error} /> : null}
+      <StaleNotice query={[preps, apps, stories]} />
       {next ? (
         <section className="next row-between prep-lead">
           <div>
@@ -144,49 +153,18 @@ export function InterviewHomePage() {
       ) : null}
 
       {preps.isPending ? <FullPageLoader /> : null}
-      {preps.isError ? <Notice>{errorMessage(preps.error)}</Notice> : null}
+      {preps.isError && !preps.data ? <LoadError error={preps.error} onRetry={preps.refetch} /> : null}
       {preps.data ? (
         <section>
           <h2>Your preps</h2>
           {items.length ? (
             <ul className="rows">
-              {items.map((p) => {
-                const matched = p.questions.filter((q) => q.story_ids.length > 0).length;
-                return (
-                  <li key={p.id}>
-                    <div className="grow">
-                      <Link to={`/interview/${p.id}`} className="row-title">
-                        {p.target_title}
-                      </Link>
-                      {p.target_company ? <div className="muted small">{p.target_company}</div> : null}
-                      {deleting === p.id ? (
-                        <ConfirmRow
-                          action="Delete"
-                          busy={m.deletePrep.isPending}
-                          onConfirm={() => m.deletePrep.mutate(p.id, { onSettled: () => setDeleting(null) })}
-                          onCancel={() => setDeleting(null)}
-                        >
-                          Delete these questions and your notes on them?
-                        </ConfirmRow>
-                      ) : null}
-                    </div>
-                    <span className="wide-only">
-                      {p.questions.length} questions, {matched} matched to a story
-                    </span>
-                    <span className="muted wide-only">Made {formatAgo(p.created_at)}</span>
-                    <Menu
-                      label={`More for ${p.target_title}`}
-                      items={[
-                        { label: "Open", to: `/interview/${p.id}` },
-                        { label: "Delete", danger: true, onSelect: () => setDeleting(p.id) },
-                      ]}
-                    />
-                  </li>
-                );
-              })}
+              {groups.map((g) => (
+                <PrepGroup key={g.key} latest={g.latest} older={g.older} />
+              ))}
             </ul>
           ) : (
-            <p className="muted today-none">No questions prepared yet. Open a job and choose Prepare.</p>
+            <p className="muted today-none">No questions prepared yet. Choose &quot;Prepare for a job&quot; to start.</p>
           )}
         </section>
       ) : null}
@@ -215,6 +193,25 @@ export function InterviewHomePage() {
           )}
         </section>
       ) : null}
+      <PickJob
+        open={picking}
+        title="Prepare for a job"
+        about="Pick the job. You get likely questions from its posting, each matched to a story you can tell."
+        error={m.createPrep.error ? <AiError error={m.createPrep.error} /> : null}
+        onClose={() => setPicking(false)}
+        actions={(app) => (
+          <Button
+            variant="secondary"
+            size="sm"
+            busy={m.createPrep.isPending && m.createPrep.variables?.application_id === app.id}
+            disabled={m.createPrep.isPending}
+            aria-label={`Prepare for ${app.title}`}
+            onClick={() => void prepare(app.id)}
+          >
+            Prepare
+          </Button>
+        )}
+      />
       <SlideDrawer open={reading !== null} title={reading?.title ?? ""} onClose={() => setReading(null)}>
         {reading ? (
           <>
@@ -229,6 +226,64 @@ export function InterviewHomePage() {
   );
 }
 
+function PrepGroup({ latest, older }: { latest: Prep; older: Prep[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <PrepRow prep={latest} mark={older.length > 0}>
+        {older.length ? (
+          <button type="button" className="link-btn small" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Hide" : "Show"} {older.length} older version{older.length === 1 ? "" : "s"}
+          </button>
+        ) : null}
+      </PrepRow>
+      {open ? older.map((p) => <PrepRow key={p.id} prep={p} old />) : null}
+    </>
+  );
+}
+
+function PrepRow({ prep: p, mark, old, children }: { prep: Prep; mark?: boolean; old?: boolean; children?: ReactNode }) {
+  const m = useInterviewMutations();
+  const [deleting, setDeleting] = useState(false);
+  const matched = p.questions.filter((q) => q.story_ids.length > 0).length;
+  const made = `made ${formatAgoTime(p.created_at)}`;
+  return (
+    <li className={old ? "is-older" : undefined}>
+      <div className="grow">
+        <div className="row">
+          <Link to={`/interview/${p.id}`} className="row-title">
+            {p.target_title}
+          </Link>
+          {mark ? <span className="badge">Latest</span> : null}
+        </div>
+        <div className="muted small">{[p.target_company, made].filter(Boolean).join(", ")}</div>
+        {children}
+        {m.deletePrep.error ? <Notice>{errorMessage(m.deletePrep.error)}</Notice> : null}
+        {deleting ? (
+          <ConfirmRow
+            action="Delete"
+            busy={m.deletePrep.isPending}
+            onConfirm={() => m.deletePrep.mutate(p.id, { onError: () => setDeleting(false) })}
+            onCancel={() => setDeleting(false)}
+          >
+            Delete these questions and your notes on them?
+          </ConfirmRow>
+        ) : null}
+      </div>
+      <span className="wide-only">
+        {p.questions.length} questions, {matched} matched to a story
+      </span>
+      <Menu
+        label={`More for ${p.target_title}${old ? `, ${made}` : ""}`}
+        items={[
+          { label: "Open", to: `/interview/${p.id}` },
+          { label: "Delete", danger: true, onSelect: () => setDeleting(true) },
+        ]}
+      />
+    </li>
+  );
+}
+
 // --- one prep ----------------------------------------------------------------------------------
 
 export function PrepPage() {
@@ -238,11 +293,11 @@ export function PrepPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const [practicing, setPracticing] = useState(false);
   if (prep.isPending) return <FullPageLoader />;
-  if (prep.isError) {
+  if (!prep.data) {
     return (
       <div className="page">
         <PageHead back={{ to: "/interview", label: "Back to interview prep" }} title="Interview prep" />
-        <Notice>{errorMessage(prep.error)}</Notice>
+        <LoadError error={prep.error} onRetry={prep.refetch} />
       </div>
     );
   }
@@ -279,6 +334,7 @@ export function PrepPage() {
             </>
           }
         />
+        <StaleNotice query={prep} />
       </div>
       <div className="split prep-split">
         {wide || !shown ? (
@@ -327,7 +383,9 @@ export function PrepPage() {
 function QuestionPane({ prep, q }: { prep: Prep; q: Question }) {
   const m = useInterviewMutations();
   const stories = useStories();
-  const [notes, setNotes] = useState(q.notes);
+  const entries = useEntries();
+  const toast = useToast();
+  const [writing, setWriting] = useState(false);
   const best = q.story_ids[0];
   const story = stories.data?.find((s) => s.id === best);
   const title = (id: string) => prep.stories[id] ?? stories.data?.find((s) => s.id === id)?.title ?? "Your story";
@@ -338,10 +396,6 @@ function QuestionPane({ prep, q }: { prep: Prep; q: Question }) {
       story_ids: [id, ...q.story_ids.filter((x) => x !== id)],
     });
   const others = (stories.data ?? []).filter((s) => s.id !== best);
-  const dirty = notes !== q.notes;
-  const saveNotes = () => {
-    if (dirty) m.patchQuestion.mutate({ prepId: prep.id, questionId: q.id, notes });
-  };
 
   return (
     <article className="question">
@@ -388,30 +442,98 @@ function QuestionPane({ prep, q }: { prep: Prep; q: Question }) {
                 Choose a story
               </Menu>
             ) : null}
-            <Link className="btn btn-secondary btn-sm" to="/vault/stories?add=1">
+            <Button variant="secondary" size="sm" onClick={() => setWriting(true)}>
               Write a story
-            </Link>
+            </Button>
           </div>
         </div>
       )}
-      <div className="question-notes">
-        <TextAreaField
-          label="Your notes"
-          rows={5}
-          maxLength={5000}
-          value={notes}
-          placeholder="Key points, numbers, or how you want to open"
-          hint={
-            <span role="status">
-              {m.patchQuestion.isPending ? "Saving" : dirty ? "Saved when you leave the box." : q.notes ? "Saved." : ""}
-            </span>
-          }
-          onChange={(e) => setNotes(e.target.value)}
-          onBlur={saveNotes}
-        />
-      </div>
       {m.patchQuestion.error ? <Notice>{errorMessage(m.patchQuestion.error)}</Notice> : null}
+      <Notes prep={prep} q={q} />
+      <SlideDrawer
+        open={writing}
+        wide
+        title="Write a story"
+        subtitle={`For: ${q.question}`}
+        onClose={() => setWriting(false)}
+      >
+        {entries.data ? (
+          <StoryForm
+            entries={entries.data}
+            start={{ key: `question-${q.id}`, title: "", tags: [q.category] }}
+            onSaved={(saved) => {
+              setWriting(false);
+              choose(saved.id);
+              toast.push("Story saved and matched to this question.");
+            }}
+            onCancel={() => setWriting(false)}
+          />
+        ) : entries.isError ? (
+          <LoadError error={entries.error} onRetry={entries.refetch} />
+        ) : (
+          <Placeholder label="Loading your facts" />
+        )}
+      </SlideDrawer>
     </article>
+  );
+}
+
+const NOTES_WAIT_MS = 1500;
+
+/** Saves by itself after a short pause and when the box loses the focus. Says so when it couldn't. */
+function Notes({ prep, q }: { prep: Prep; q: Question }) {
+  const { mutateAsync, isPending } = useInterviewMutations().patchQuestion;
+  const toast = useToast();
+  const draft = useDraft(`notes-${prep.id}-${q.id}`, q.notes);
+  const [failed, setFailed] = useState<string | null>(null);
+  const { value, dirty, done, saving } = draft;
+
+  const save = useCallback(async () => {
+    setFailed(null);
+    saving();
+    try {
+      await mutateAsync({ prepId: prep.id, questionId: q.id, notes: value });
+      done(value);
+    } catch (err) {
+      setFailed(errorMessage(err));
+      // The question may be off the screen by now.
+      toast.push("Your interview notes weren't saved. They're kept in this browser.");
+    }
+  }, [mutateAsync, prep.id, q.id, value, done, saving, toast]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => void save(), NOTES_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [dirty, save]);
+
+  return (
+    <div className="question-notes stack-sm">
+      <TextAreaField
+        label="Your notes"
+        rows={5}
+        maxLength={5000}
+        value={value}
+        placeholder="Key points, numbers, or how you want to open"
+        hint={
+          <span role="status">
+            {isPending ? "Saving" : failed ? "Not saved" : dirty ? "Saves by itself" : value ? "Saved" : ""}
+          </span>
+        }
+        onChange={(e) => draft.set(e.target.value)}
+        onBlur={() => {
+          if (dirty && !isPending) void save();
+        }}
+      />
+      {failed ? (
+        <div className="notice notice-error load-failed" role="alert">
+          <span className="grow">Your notes weren&apos;t saved. {failed}</span>
+          <Button type="button" variant="secondary" size="sm" onClick={() => void save()}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -448,7 +570,9 @@ function Practice({ prep }: { prep: Prep }) {
             </Button>
           </div>
         </>
-      ) : ai.isPending ? null : (
+      ) : ai.isPending ? null : !ai.data ? (
+        <LoadError error={ai.error} onRetry={ai.refetch} />
+      ) : (
         <div className="empty">
           <p>Practice needs an AI model to ask the questions. You can still use the question list without one.</p>
           <Link className="btn btn-primary" to="/settings/ai">
@@ -456,7 +580,8 @@ function Practice({ prep }: { prep: Prep }) {
           </Link>
         </div>
       )}
-      {m.startMock.error ? <Notice>{errorMessage(m.startMock.error)}</Notice> : null}
+      {m.startMock.error ? <AiError error={m.startMock.error} /> : null}
+      {mocks.isError && !mocks.data ? <LoadError error={mocks.error} onRetry={mocks.refetch} /> : null}
       {mocks.data?.length ? (
         <section>
           <h3>Earlier practice</h3>
@@ -482,11 +607,11 @@ export function MockPage() {
   const { mockId = "" } = useParams();
   const mock = useMock(mockId);
   if (mock.isPending) return <FullPageLoader />;
-  if (mock.isError) {
+  if (!mock.data) {
     return (
       <div className="page">
         <PageHead back={{ to: "/interview", label: "Back to interview prep" }} title="Practice interview" />
-        <Notice>{errorMessage(mock.error)}</Notice>
+        <LoadError error={mock.error} onRetry={mock.refetch} />
       </div>
     );
   }
@@ -494,24 +619,10 @@ export function MockPage() {
 }
 
 function MockView({ mock: s }: { mock: Mock }) {
-  const m = useInterviewMutations();
-  const [answer, setAnswer] = useState("");
   const rounds = mockRounds(s.turns);
   const last = rounds.at(-1);
   const active = s.status === "active";
   const question = s.turns.filter((t) => t.role === "interviewer").at(-1)?.text ?? "";
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const text = answer.trim();
-    if (!text) return;
-    try {
-      await m.answer.mutateAsync({ id: s.id, text });
-      setAnswer("");
-    } catch {
-      // shown below
-    }
-  }
 
   return (
     <div className="page">
@@ -527,28 +638,7 @@ function MockView({ mock: s }: { mock: Mock }) {
       </div>
       <div className={last && active ? "with-side mock-body" : "question"}>
         {active ? (
-          <form className="stack" onSubmit={submit}>
-            <p className="mock-question">{question}</p>
-            <label htmlFor="answer" className="muted">
-              Cover the situation, your task, what you did, and the result.
-            </label>
-            <textarea
-              id="answer"
-              aria-label="Your answer"
-              rows={12}
-              maxLength={6000}
-              value={answer}
-              placeholder="Answer as you would in the interview"
-              disabled={m.answer.isPending}
-              onChange={(e) => setAnswer(e.target.value)}
-            />
-            {m.answer.error ? <Notice>{errorMessage(m.answer.error)}</Notice> : null}
-            <div>
-              <Button type="submit" busy={m.answer.isPending} disabled={!answer.trim()}>
-                Submit answer
-              </Button>
-            </div>
-          </form>
+          <AnswerForm key={rounds.length} mock={s} round={rounds.length} question={question} />
         ) : (
           <div className="stack">
             {question ? <p className="plain-text">{question}</p> : null}
@@ -572,6 +662,50 @@ function MockView({ mock: s }: { mock: Mock }) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+function AnswerForm({ mock, round, question }: { mock: Mock; round: number; question: string }) {
+  const m = useInterviewMutations();
+  const draft = useDraft(`answer-${mock.id}-${round}`, "");
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const text = draft.value.trim();
+    if (!text) return;
+    try {
+      // The next question replaces this form as soon as the answer is in.
+      await m.answer.mutateAsync({ id: mock.id, text });
+      draft.done();
+    } catch {
+      // shown below
+    }
+  }
+
+  return (
+    <form className="stack" onSubmit={submit}>
+      <p className="mock-question">{question}</p>
+      <DraftNotice draft={draft} />
+      <label htmlFor="answer" className="muted">
+        Cover the situation, your task, what you did, and the result.
+      </label>
+      <textarea
+        id="answer"
+        aria-label="Your answer"
+        rows={12}
+        maxLength={6000}
+        value={draft.value}
+        placeholder="Answer as you would in the interview"
+        disabled={m.answer.isPending}
+        onChange={(e) => draft.set(e.target.value)}
+      />
+      {m.answer.error ? <AiError error={m.answer.error} /> : null}
+      <div>
+        <Button type="submit" busy={m.answer.isPending} disabled={!draft.value.trim()}>
+          Submit answer
+        </Button>
+      </div>
+    </form>
   );
 }
 

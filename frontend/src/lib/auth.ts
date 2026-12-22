@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { api, type AuthStatus, type User } from "./api";
+import { claimDrafts, clearAllDrafts } from "./drafts";
+import { flushUndo } from "./undo";
 
 export const statusKey = ["auth", "status"] as const;
 export const meKey = ["auth", "me"] as const;
@@ -10,27 +13,66 @@ export function useAuthStatus() {
 }
 
 export function useMe(enabled = true) {
-  return useQuery({ queryKey: meKey, queryFn: () => api<User>("/auth/me"), enabled });
+  return useQuery({
+    queryKey: meKey,
+    queryFn: async () => {
+      const user = await api<User>("/auth/me");
+      claimDrafts(user.id);
+      return user;
+    },
+    enabled,
+  });
 }
 
 /** Re-read auth state after login, logout, or MFA changes. */
 export function useRefreshAuth() {
   const qc = useQueryClient();
-  return async () => {
+  return useCallback(async () => {
+    // The account shown last may not be the one signed in now.
+    qc.removeQueries({ queryKey: meKey, type: "inactive" });
     await qc.invalidateQueries({ queryKey: ["auth"] });
-  };
+  }, [qc]);
+}
+
+/** After signing in: forget what an earlier account loaded in this tab, then read the new session. */
+export function useSignedIn() {
+  const qc = useQueryClient();
+  const refresh = useRefreshAuth();
+  return useCallback(async () => {
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+    leftOnPurpose = false;
+    await refresh();
+  }, [qc, refresh]);
+}
+
+let leftOnPurpose = false;
+
+/** True after "Sign out", when the sign-in page shouldn't lead back to the page left behind. */
+export function signedOutOnPurpose(): boolean {
+  return leftOnPurpose;
+}
+
+/** This account's data must not stay in the browser. */
+export function useForgetSession() {
+  const qc = useQueryClient();
+  return useCallback(async () => {
+    leftOnPurpose = true;
+    clearAllDrafts();
+    // Drop all cached user data and refetch what's on screen (which redirects to sign-in).
+    await qc.resetQueries();
+  }, [qc]);
 }
 
 export function useSignOut() {
-  const qc = useQueryClient();
-  return async () => {
+  const forget = useForgetSession();
+  return useCallback(async () => {
+    await flushUndo();
     try {
       await api("/auth/logout", { method: "POST" });
     } finally {
-      // Drop all cached user data and refetch what's on screen (which redirects to sign-in).
-      await qc.resetQueries();
+      await forget();
     }
-  };
+  }, [forget]);
 }
 
 /** Where the browser goes to start single sign-on (a full-page navigation, not fetch). */

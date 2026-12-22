@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Link } from "react-router-dom";
-import { errorMessage } from "../lib/api";
 import { useReady, type ReadyItem } from "../lib/ready";
+import { AiError } from "./AiError";
 import { DocIcon, MailIcon, MicIcon } from "./icons";
 import { Menu, type MenuItem } from "./Menu";
-import { Button, DoneMark, Notice } from "./ui";
+import { Button, DoneMark } from "./ui";
 
 const VERB = { resume: "Write", cover_letter: "Write", prep: "Prepare" } as const;
 const MAKE = { resume: "Write a resume", cover_letter: "Write a cover letter", prep: "Prepare for the interview" } as const;
@@ -35,7 +35,8 @@ export function ReadyRows({
   return (
     <>
       {ready.items.map((item) => {
-        const more = moreItems(item, ready.aiOn);
+        // Until it's known what exists already, writing could make a second copy.
+        const more = ready.pending ? [] : moreItems(item, ready.aiOn);
         return (
           <li key={item.key}>
             {marks ? <DoneMark done={Boolean(item.to)} /> : null}
@@ -52,6 +53,7 @@ export function ReadyRows({
                 variant="secondary"
                 size="sm"
                 busy={item.busy}
+                disabled={ready.pending}
                 aria-label={MAKE[item.key]}
                 onClick={() => void item.make("rules")}
               >
@@ -64,7 +66,7 @@ export function ReadyRows({
       })}
       {ready.error ? (
         <li>
-          <Notice>{errorMessage(ready.error)}</Notice>
+          <AiError error={ready.error} />
         </li>
       ) : null}
     </>
@@ -85,14 +87,21 @@ export function ReadyButtons({ postingId }: { postingId: string }) {
               {OPEN[item.key]}
             </Link>
           ) : (
-            <Button key={item.key} variant="secondary" size="sm" busy={item.busy} onClick={() => void item.make("rules")}>
+            <Button
+              key={item.key}
+              variant="secondary"
+              size="sm"
+              busy={item.busy}
+              disabled={ready.pending}
+              onClick={() => void item.make("rules")}
+            >
               <Icon />
               {MAKE[item.key]}
             </Button>
           );
         })}
       </div>
-      {ready.error ? <Notice>{errorMessage(ready.error)}</Notice> : null}
+      {ready.error ? <AiError error={ready.error} /> : null}
     </div>
   );
 }

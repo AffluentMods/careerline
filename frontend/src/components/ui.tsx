@@ -9,6 +9,8 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
+import { useFocusTrap } from "../lib/focus";
+import { leaveSafely, UnsavedScope } from "../lib/unsaved";
 import { CheckIcon, CloseIcon, SearchIcon } from "./icons";
 
 export function Logo({ size = 28, onDark = false }: { size?: number; onDark?: boolean }) {
@@ -27,18 +29,33 @@ export function Logo({ size = 28, onDark = false }: { size?: number; onDark?: bo
   );
 }
 
-type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: ReactNode };
+/** A field's own problem, read out with the field. */
+function FieldError({ id, error }: { id: string; error?: string }) {
+  if (!error) return null;
+  return (
+    <p id={id} className="field-error">
+      {error}
+    </p>
+  );
+}
 
-export function Field({ label, hint, id, ...input }: FieldProps) {
+function fieldAria(fieldId: string, hint: ReactNode, error?: string) {
+  const ids = [error ? `${fieldId}-error` : "", hint ? `${fieldId}-hint` : ""].filter(Boolean).join(" ");
+  return { "aria-describedby": ids || undefined, "aria-invalid": error ? true : undefined };
+}
+
+type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: ReactNode; error?: string };
+
+export function Field({ label, hint, error, id, ...input }: FieldProps) {
   const autoId = useId();
   const fieldId = id ?? autoId;
-  const hintId = hint ? `${fieldId}-hint` : undefined;
   return (
     <div className="field">
       <label htmlFor={fieldId}>{label}</label>
-      <input id={fieldId} aria-describedby={hintId} {...input} />
+      <input id={fieldId} {...fieldAria(fieldId, hint, error)} {...input} />
+      <FieldError id={`${fieldId}-error`} error={error} />
       {hint ? (
-        <p id={hintId} className="field-hint">
+        <p id={`${fieldId}-hint`} className="field-hint">
           {hint}
         </p>
       ) : null}
@@ -46,18 +63,18 @@ export function Field({ label, hint, id, ...input }: FieldProps) {
   );
 }
 
-type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string; hint?: ReactNode };
+type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string; hint?: ReactNode; error?: string };
 
-export function TextAreaField({ label, hint, id, rows = 3, ...rest }: TextAreaProps) {
+export function TextAreaField({ label, hint, error, id, rows = 3, ...rest }: TextAreaProps) {
   const autoId = useId();
   const fieldId = id ?? autoId;
-  const hintId = hint ? `${fieldId}-hint` : undefined;
   return (
     <div className="field">
       <label htmlFor={fieldId}>{label}</label>
-      <textarea id={fieldId} rows={rows} aria-describedby={hintId} {...rest} />
+      <textarea id={fieldId} rows={rows} {...fieldAria(fieldId, hint, error)} {...rest} />
+      <FieldError id={`${fieldId}-error`} error={error} />
       {hint ? (
-        <p id={hintId} className="field-hint">
+        <p id={`${fieldId}-hint`} className="field-hint">
           {hint}
         </p>
       ) : null}
@@ -68,18 +85,18 @@ export function TextAreaField({ label, hint, id, rows = 3, ...rest }: TextAreaPr
 type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & {
   label: string;
   hint?: ReactNode;
+  error?: string;
   options: { value: string; label: string }[];
   placeholder?: string;
 };
 
-export function SelectField({ label, hint, id, options, placeholder, ...rest }: SelectProps) {
+export function SelectField({ label, hint, error, id, options, placeholder, ...rest }: SelectProps) {
   const autoId = useId();
   const fieldId = id ?? autoId;
-  const hintId = hint ? `${fieldId}-hint` : undefined;
   return (
     <div className="field">
       <label htmlFor={fieldId}>{label}</label>
-      <select id={fieldId} aria-describedby={hintId} {...rest}>
+      <select id={fieldId} {...fieldAria(fieldId, hint, error)} {...rest}>
         {placeholder !== undefined ? <option value="">{placeholder}</option> : null}
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -87,8 +104,9 @@ export function SelectField({ label, hint, id, options, placeholder, ...rest }: 
           </option>
         ))}
       </select>
+      <FieldError id={`${fieldId}-error`} error={error} />
       {hint ? (
-        <p id={hintId} className="field-hint">
+        <p id={`${fieldId}-hint`} className="field-hint">
           {hint}
         </p>
       ) : null}
@@ -247,6 +265,41 @@ export function RadioRows<T extends string>({
   );
 }
 
+/** One choice out of two or three short words, side by side. */
+export function Segmented<T extends string>({
+  legend,
+  value,
+  options,
+  onChange,
+}: {
+  legend: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+}) {
+  const name = useId();
+  return (
+    <fieldset className="seg-row">
+      <legend>{legend}</legend>
+      <div className="seg">
+        {options.map((o) => (
+          <label key={o.value} className={`seg-opt seg-${o.value}`}>
+            <input
+              type="radio"
+              className="sr-only"
+              name={name}
+              value={o.value}
+              checked={value === o.value}
+              onChange={() => onChange(o.value)}
+            />
+            <span>{o.label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 /** A settings block: its name and a line of help on the left, the controls on the right. */
 export function SettingRow({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -274,14 +327,38 @@ export function ConfirmRow({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const row = useRef<HTMLDivElement>(null);
+  const textId = useId();
+  // The button that asked is often gone by now, so the question takes the focus and is read out.
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    row.current?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+  }, []);
   return (
-    <div className="confirm-row" role="group" aria-label={action}>
-      <span className="grow">{children}</span>
+    <div
+      ref={row}
+      className="confirm-row"
+      role="alertdialog"
+      aria-label={action}
+      aria-describedby={textId}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.stopPropagation();
+        onCancel();
+      }}
+    >
+      <span id={textId} className="grow">
+        {children}
+      </span>
       <Button type="button" variant="danger" size="sm" busy={busy} onClick={onConfirm}>
         {action}
       </Button>
       <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-        Keep
+        Cancel
       </Button>
     </div>
   );
@@ -342,10 +419,13 @@ export function FitBadge({
   score,
   title,
   ariaLabel,
+  limited,
 }: {
   score: number | null | undefined;
   title?: string;
   ariaLabel?: string;
+  /** The posting says too little for a sure answer. */
+  limited?: boolean;
 }) {
   if (score === null || score === undefined) {
     return (
@@ -355,12 +435,13 @@ export function FitBadge({
       </span>
     );
   }
-  const word = fitWord(score);
+  const word = limited ? "Limited info" : fitWord(score);
+  const about = ariaLabel ?? `Fit score ${score} out of 100`;
   return (
     <span
-      className={fitClass(score)}
-      title={title}
-      aria-label={ariaLabel ?? `Fit score ${score} out of 100`}
+      className={limited ? "fit fit-w fit-limited" : fitClass(score)}
+      title={limited ? "The posting lists few requirements, so this score is only a rough guess." : title}
+      aria-label={limited ? `${about}, limited info` : about}
     >
       <span className="fit-n">{score}</span>
       <span className="fit-w-label">{word}</span>
@@ -368,99 +449,56 @@ export function FitBadge({
   );
 }
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
-
-/** A panel over the right side of the page. Keeps the focus inside, closes with Escape, and gives the focus back. */
-export function SlideDrawer({
-  open,
-  title,
-  subtitle,
-  wide,
-  onClose,
-  children,
-}: {
-  open: boolean;
+interface DrawerProps {
   title: string;
   subtitle?: ReactNode;
   wide?: boolean;
   onClose: () => void;
   children: ReactNode;
-}) {
+}
+
+/** A panel over the right side of the page. Keeps the focus inside, closes with Escape, and gives the focus back. */
+export function SlideDrawer({ open, ...rest }: DrawerProps & { open: boolean }) {
+  return open ? <OpenDrawer {...rest} /> : null;
+}
+
+function OpenDrawer({ title, subtitle, wide, onClose, children }: DrawerProps) {
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  // Every way out asks first when a form in here has unsaved changes.
+  const close = () => leaveSafely(onClose, titleId);
+  const onKeyDown = useFocusTrap(panel, close);
 
-  useEffect(() => {
-    if (!open) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const first =
-      panel.current?.querySelector<HTMLElement>("[data-autofocus]") ??
-      panel.current?.querySelector<HTMLElement>(
-        ".drawer-body input, .drawer-body select, .drawer-body textarea, .drawer-body button",
-      );
-    (first ?? panel.current)?.focus();
-    return () => before?.focus();
-  }, [open]);
-
-  // When the focused control goes away (a form that closes after saving), the focus falls back to
-  // the page behind, and keys no longer reach the panel. Catch them here.
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: globalThis.KeyboardEvent) {
-      if (e.target !== document.body) return;
-      if (e.key === "Escape") onClose();
-      else if (e.key === "Tab") {
-        e.preventDefault();
-        panel.current?.focus();
-      }
-    }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
   return (
-    <div
-      className="drawer-scrim"
-      role="presentation"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <UnsavedScope value={titleId}>
       <div
-        ref={panel}
-        className={`drawer${wide ? " drawer-wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            onClose();
-          } else if (e.key === "Tab" && panel.current) {
-            const all = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-              (el) => el.getClientRects().length > 0,
-            );
-            const edge = e.shiftKey ? all[0] : all[all.length - 1];
-            if (document.activeElement === edge || document.activeElement === panel.current) {
-              e.preventDefault();
-              (e.shiftKey ? all[all.length - 1] : all[0])?.focus();
-            }
-          }
+        className="drawer-scrim"
+        role="presentation"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) close();
         }}
       >
-        <header className="drawer-head">
-          <div className="grow">
-            <h2 id={titleId}>{title}</h2>
-            {subtitle ? <p className="muted">{subtitle}</p> : null}
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </header>
-        <div className="drawer-body">{children}</div>
+        <div
+          ref={panel}
+          className={`drawer${wide ? " drawer-wide" : ""}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          onKeyDown={onKeyDown}
+        >
+          <header className="drawer-head">
+            <div className="grow">
+              <h2 id={titleId}>{title}</h2>
+              {subtitle ? <p className="muted">{subtitle}</p> : null}
+            </div>
+            <button type="button" className="icon-btn" aria-label="Close" onClick={close}>
+              <CloseIcon />
+            </button>
+          </header>
+          <div className="drawer-body">{children}</div>
+        </div>
       </div>
-    </div>
+    </UnsavedScope>
   );
 }

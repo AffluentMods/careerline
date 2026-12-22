@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { PageHead } from "../../components/PageHead";
-import { FullPageLoader, Notice } from "../../components/ui";
-import { errorMessage } from "../../lib/api";
+import { FullPageLoader } from "../../components/ui";
 import {
   days as fmtDays,
   insightSentence,
@@ -44,7 +44,8 @@ export function InsightsPage() {
         }
       />
       {q.isPending ? <FullPageLoader /> : null}
-      {q.isError ? <Notice>{errorMessage(q.error)}</Notice> : null}
+      {q.isError && !data ? <LoadError error={q.error} onRetry={q.refetch} /> : null}
+      <StaleNotice query={q} />
       {data ? (
         <div className={q.isFetching && q.isPlaceholderData ? "refetching" : undefined}>
           {data.totals.applied === 0 ? (
@@ -116,6 +117,7 @@ function Report({ data }: { data: Insights }) {
 
         <Chart title="Which sources answer" description={sourceSentence(data.sources)}>
           <DataTable
+            stack
             head={["Source", "Applied", "Replied", "Got a screen", "Typical wait"]}
             rows={data.sources.map((s) => [
               s.source,
@@ -221,10 +223,11 @@ function Chart({
   );
 }
 
-function DataTable({ head, rows }: { head: string[]; rows: string[][] }) {
+/** `stack` turns each row into a small block on a phone, for tables too wide to fit there. */
+function DataTable({ head, rows, stack }: { head: string[]; rows: string[][]; stack?: boolean }) {
   return (
     <div className="table-wrap">
-      <table className="data-table">
+      <table className={`data-table${stack ? " labeled" : ""}`}>
         <thead>
           <tr>
             {head.map((h, i) => (
@@ -243,8 +246,8 @@ function DataTable({ head, rows }: { head: string[]; rows: string[][] }) {
                     {cell}
                   </th>
                 ) : (
-                  <td key={i} className="num-col">
-                    {cell}
+                  <td key={i} className="num-col" data-label={head[i]}>
+                    {cell || (stack ? <span className="phone-only">None yet</span> : null)}
                   </td>
                 ),
               )}

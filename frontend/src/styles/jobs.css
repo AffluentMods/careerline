@@ -28,6 +28,7 @@
 }
 .jobs-tools select {
   width: auto;
+  flex: none;
   font-weight: 600;
   font-size: 14.5px;
 }
@@ -108,9 +109,6 @@
 .posting-head {
   gap: 16px;
   margin-bottom: 26px;
-}
-.posting-head .page-actions {
-  flex: none;
 }
 .score-sum {
   max-width: 520px;
@@ -210,6 +208,39 @@ input.weight-input {
   align-items: center;
 }
 
+/* ---- Working through many at once --------------------------------------------------- */
+.bulk.jobs-bulk {
+  gap: 8px;
+  margin: 0;
+  padding: 10px 20px 10px var(--gutter);
+}
+.bulk.jobs-bulk .btn {
+  padding-inline: 10px;
+}
+.job-pick {
+  cursor: pointer;
+}
+.job-pick .job-title::after {
+  content: none;
+}
+.job-pick > input {
+  margin-top: 4px;
+}
+.jobs-more {
+  padding: 14px 20px 14px var(--gutter);
+}
+.posting-do {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 10px;
+  max-width: 470px;
+}
+.posting-actions > p {
+  max-width: 48ch;
+}
+
 @media (max-width: 1080px) {
   .job-row,
   .jobs-tools {
@@ -223,10 +254,42 @@ input.weight-input {
   .posting-head .grow {
     flex: 1 1 0;
   }
-  .posting-head .page-actions {
-    flex: 0 0 100%;
-  }
   .check-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 860px) {
+  .jobs-tools {
+    flex-wrap: wrap;
+  }
+  .jobs-tools > .search-box {
+    flex: 1 0 100%;
+  }
+  .jobs-tools > select {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+  }
+  /* What to do with the job comes first and fills the width. */
+  .posting-do {
+    flex: 0 0 100%;
+    max-width: none;
+    justify-content: flex-start;
+  }
+  .posting-actions {
+    width: 100%;
+  }
+  .posting-actions > .row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .posting-actions > .row > :first-child {
+    grid-column: 1 / -1;
+  }
+  .posting-actions .btn-ghost {
+    border-color: var(--border);
+  }
+  .posting-do > .btn {
+    padding-left: 0;
   }
 }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
-import { Button, FullPageLoader, Notice, SlideDrawer } from "../../components/ui";
-import { errorMessage } from "../../lib/api";
+import { Button, FullPageLoader, SlideDrawer } from "../../components/ui";
 import {
   formatDate,
   formatMoney,
@@ -104,11 +104,14 @@ export function OffersTab({ editing, onEdit }: { editing: string | null; onEdit:
   const m = useTrackerMutations();
   const [focus, setFocus] = useState<OfferField | undefined>();
   if (offers.isPending) return <FullPageLoader />;
-  if (offers.isError) return <Notice>{errorMessage(offers.error)}</Notice>;
+  if (!offers.data) return <LoadError error={offers.error} onRetry={offers.refetch} />;
   if (!offers.data.length) {
     return (
       <div className="empty">
         <p>No offers yet. When you get one, add it on the application&apos;s page and it shows up here.</p>
+        <Link className="btn btn-secondary" to="/tracker/board">
+          Open your applications
+        </Link>
       </div>
     );
   }
@@ -119,6 +122,7 @@ export function OffersTab({ editing, onEdit }: { editing: string | null; onEdit:
   };
   return (
     <>
+      <StaleNotice query={offers} />
       {offers.data.length === 1 ? (
         <SingleOffer
           offer={offers.data[0]!}
@@ -138,14 +142,12 @@ export function OffersTab({ editing, onEdit }: { editing: string | null; onEdit:
       >
         {open ? (
           <OfferForm
+            applicationId={open.application_id}
             initial={open}
             defaultCurrency={open.currency}
             focus={focus}
             onCancel={close}
-            onSubmit={async (body) => {
-              await m.saveOffer.mutateAsync({ applicationId: open.application_id, body });
-              close();
-            }}
+            onSubmit={(body) => m.saveOffer.mutateAsync({ applicationId: open.application_id, body })}
           />
         ) : null}
       </SlideDrawer>

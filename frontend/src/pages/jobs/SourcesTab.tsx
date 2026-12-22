@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent, type ReactNode } from "react";
+import { DraftNotice } from "../../components/FormExtras";
 import { ChevronRightIcon } from "../../components/icons";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
 import { AddButton } from "../../components/PageHead";
 import {
@@ -26,7 +28,9 @@ import {
   type FieldSpec,
   type Source,
 } from "../../lib/discovery";
+import { useDraft } from "../../lib/drafts";
 import { formatAgo } from "../../lib/tracker";
+import { useLeave, useUnsaved } from "../../lib/unsaved";
 import { SetupHead } from "./SetupHead";
 
 type Values = Record<string, string | boolean | string[]>;
@@ -130,7 +134,8 @@ function SpecFields({
             autoComplete={f.secret ? "off" : undefined}
             required={f.required && !keepSecretHint}
             value={String(values[f.name] ?? "")}
-            hint={errors[f.name] ?? (keepSecretHint && f.secret ? "Leave blank to keep the saved key" : f.hint)}
+            error={errors[f.name]}
+            hint={keepSecretHint && f.secret ? "Leave blank to keep the saved key" : f.hint}
             onChange={(e) => onChange(f.name, e.target.value)}
           />
         );
@@ -141,11 +146,18 @@ function SpecFields({
 
 function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: Source; onDone: () => void }) {
   const m = useDiscoveryMutations();
-  const [name, setName] = useState(source?.name ?? adapter.label);
-  const [interval, setInterval] = useState(String(source?.interval_hours ?? Math.max(12, adapter.min_interval_hours)));
+  const leave = useLeave();
+  const draft = useDraft(`source-${source?.id ?? adapter.kind}`, {
+    name: source?.name ?? adapter.label,
+    interval: String(source?.interval_hours ?? Math.max(12, adapter.min_interval_hours)),
+    config: fromConfig(adapter.config_fields, source?.config ?? {}),
+  });
+  const { name, interval, config } = draft.value;
+  const set = (change: Partial<typeof draft.value>) => draft.set((now) => ({ ...now, ...change }));
   const intervals = [1, 3, 6, 12, 24, 48, 168].filter((h) => h >= adapter.min_interval_hours);
-  const [config, setConfig] = useState<Values>(() => fromConfig(adapter.config_fields, source?.config ?? {}));
+  // Keys and passwords are never kept as a draft.
   const [secret, setSecret] = useState<Values>({});
+  const typedSecret = useUnsaved(Object.values(secret).some(Boolean));
   const [error, setError] = useState<unknown>(null);
   const errs = fieldErrors(error);
 
@@ -163,6 +175,8 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
     try {
       if (source) await m.updateSource.mutateAsync({ id: source.id, body });
       else await m.createSource.mutateAsync({ kind: adapter.kind, ...body } as never);
+      draft.done();
+      typedSecret.release();
       onDone();
     } catch (err) {
       setError(err);
@@ -171,6 +185,7 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
 
   return (
     <form className="stack" onSubmit={submit}>
+      <DraftNotice draft={draft} />
       <p>
         {adapter.description}{" "}
         <a href={adapter.terms_url} target="_blank" rel="noopener noreferrer">
@@ -191,18 +206,18 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
         </div>
       ) : null}
       <div className="form-grid">
-        <Field label="Name" required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+        <Field label="Name" required maxLength={100} value={name} onChange={(e) => set({ name: e.target.value })} />
         <SelectField
           label="Check every"
           value={interval}
           options={intervals.map((h) => ({ value: String(h), label: intervalLabel(h) }))}
-          onChange={(e) => setInterval(e.target.value)}
+          onChange={(e) => set({ interval: e.target.value })}
         />
         <SpecFields
           fields={adapter.config_fields}
           values={config}
           errors={errs}
-          onChange={(k, v) => setConfig((cur) => ({ ...cur, [k]: v }))}
+          onChange={(k, v) => set({ config: { ...config, [k]: v } })}
         />
         <SpecFields
           fields={adapter.secret_fields}
@@ -220,7 +235,7 @@ function SourceForm({ adapter, source, onDone }: { adapter: Adapter; source?: So
         <Button type="submit" busy={m.createSource.isPending || m.updateSource.isPending}>
           {source ? "Save source" : "Add source"}
         </Button>
-        <Button type="button" variant="ghost" onClick={onDone}>
+        <Button type="button" variant="ghost" onClick={() => leave(onDone)}>
           Cancel
         </Button>
       </div>
@@ -476,17 +491,18 @@ export function SourcesTab() {
   const adapters = useAdapters();
   const demo = Boolean(useAuthStatus().data?.demo);
   const [panel, setPanel] = useState<Panel | null>(null);
-  const error = sources.error ?? adapters.error;
 
-  if (error) {
+  if (!sources.data || !adapters.data) {
+    // Only an error page when there's nothing to show. A failed refresh keeps an open form.
+    const failed = [sources, adapters].find((x) => x.isError && !x.data);
+    if (!failed) return <FullPageLoader />;
     return (
       <div className="page">
         <SetupHead />
-        <Notice>{errorMessage(error)}</Notice>
+        <LoadError error={failed.error} onRetry={failed.refetch} />
       </div>
     );
   }
-  if (!sources.data || !adapters.data) return <FullPageLoader />;
 
   const byKind = new Map(adapters.data.map((a) => [a.kind, a]));
   const first = sources.data.length === 0;
@@ -504,6 +520,7 @@ export function SourcesTab() {
           first ? undefined : <AddButton label="Add a source" onClick={() => setPanel({ mode: "pick", group: null })} />
         }
       />
+      <StaleNotice query={[sources, adapters]} />
       {first ? (
         <div className="stack-lg pick-first">
           <GroupedPicker adapters={adapters.data} onPick={(kind) => setPanel({ mode: "new", kind })} />

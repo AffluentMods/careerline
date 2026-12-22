@@ -7,6 +7,7 @@ import { ConfirmRow, Notice, SearchField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
   CLOSED_STAGES,
+  dueInWords,
   formatDue,
   formatPay,
   localToday,
@@ -155,9 +156,10 @@ function ListRow({ app: a, onMove }: { app: ApplicationSummary; onMove: (stage: 
   const [deleting, setDeleting] = useState(false);
   const today = localToday();
   const closed = CLOSED_STAGES.includes(a.stage);
+  const late = Boolean(a.next_due && a.next_due.due_on <= today);
   return (
     <>
-      <tr>
+      <tr className="app-row">
         <td>
           <Link to={`/tracker/applications/${a.id}`} className="row-title">
             {a.title}
@@ -168,8 +170,19 @@ function ListRow({ app: a, onMove }: { app: ApplicationSummary; onMove: (stage: 
           <span className={`badge${STAGE_TONE[a.stage] ?? ""}`}>{STAGE_LABEL[a.stage]}</span>
         </td>
         <td className="num">{formatPay(a)}</td>
-        <td>{a.next_due ? nextStep(a.next_due) : closed ? "" : <span className="muted">Nothing planned</span>}</td>
-        <td className={a.next_due && a.next_due.due_on <= today ? "due" : undefined}>
+        <td className="app-next">
+          {a.next_due ? (
+            <>
+              {nextStep(a.next_due)}
+              <span className={`phone-only${late ? " due" : ""}`}>, {dueInWords(a.next_due, today)}</span>
+            </>
+          ) : closed ? (
+            ""
+          ) : (
+            <span className="muted">Nothing planned</span>
+          )}
+        </td>
+        <td className={`wide-only${late ? " due" : ""}`}>
           {a.next_due ? formatDue(a.next_due, today) : ""}
         </td>
         <td className="cell-action">

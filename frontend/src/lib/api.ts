@@ -31,9 +31,30 @@ export function readCsrfToken(cookieString: string = document.cookie): string | 
   return undefined;
 }
 
+const NO_SESSION = new Set(["unauthenticated", "mfa_required"]);
+let sessionEnded: (() => void) | null = null;
+
+/** Called when the server says there is no session any more. Wrong passwords don't count. */
+export function onUnauthenticated(handler: () => void): void {
+  sessionEnded = handler;
+}
+
+function failed(status: number, body: ErrorBody, message?: string): ApiError {
+  const err = body?.error;
+  if (status === 401 && NO_SESSION.has(err?.code ?? "")) sessionEnded?.();
+  return new ApiError(status, err?.code ?? "unknown", message ?? err?.message ?? "Something went wrong.", err?.fields);
+}
+
+function unreachable(): ApiError {
+  return new ApiError(0, "network_error", "Can't reach the server. Check that CareerLine is running.");
+}
+
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-export async function api<T>(path: string, options: { method?: Method; body?: unknown } = {}): Promise<T> {
+export async function api<T>(
+  path: string,
+  options: { method?: Method; body?: unknown; /** Finish even when the page closes. */ keepalive?: boolean } = {},
+): Promise<T> {
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -46,17 +67,15 @@ export async function api<T>(path: string, options: { method?: Method; body?: un
       headers,
       credentials: "same-origin",
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      ...(options.keepalive ? { keepalive: true } : {}),
     });
   } catch {
-    throw new ApiError(0, "network_error", "Can't reach the server. Check that CareerLine is running.");
+    throw unreachable();
   }
 
   if (res.status === 204) return undefined as T;
   const data: unknown = await res.json().catch(() => null);
-  if (!res.ok) {
-    const err = (data as ErrorBody)?.error;
-    throw new ApiError(res.status, err?.code ?? "unknown", err?.message ?? "Something went wrong.", err?.fields);
-  }
+  if (!res.ok) throw failed(res.status, data as ErrorBody);
   return data as T;
 }
 
@@ -83,34 +102,29 @@ export async function apiUpload<T>(
       body: file,
     });
   } catch {
-    throw new ApiError(0, "network_error", "Can't reach the server. Check that CareerLine is running.");
+    throw unreachable();
   }
   const data: unknown = await res.json().catch(() => null);
-  if (!res.ok) {
-    const err = (data as ErrorBody)?.error;
-    const message =
-      res.status === 413 ? tooLarge : (err?.message ?? "Something went wrong.");
-    throw new ApiError(res.status, err?.code ?? "unknown", message);
-  }
+  if (!res.ok) throw failed(res.status, data as ErrorBody, res.status === 413 ? tooLarge : undefined);
   return data as T;
 }
 
-/** POST that answers with a file (for example an export). Returns the file and its name. */
-export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string }> {
+/** A request that answers with a file (for example an export). Returns the file and its name. */
+export async function apiDownload(
+  path: string,
+  method: "POST" | "GET" = "POST",
+): Promise<{ blob: Blob; filename: string }> {
   let res: Response;
   try {
     res = await fetch(`/api/v1${path}`, {
-      method: "POST",
-      headers: { "X-CSRF-Token": readCsrfToken() ?? "" },
+      method,
+      headers: method === "GET" ? {} : { "X-CSRF-Token": readCsrfToken() ?? "" },
       credentials: "same-origin",
     });
   } catch {
-    throw new ApiError(0, "network_error", "Can't reach the server. Check that CareerLine is running.");
+    throw unreachable();
   }
-  if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as ErrorBody;
-    throw new ApiError(res.status, data?.error?.code ?? "unknown", data?.error?.message ?? "Something went wrong.");
-  }
+  if (!res.ok) throw failed(res.status, (await res.json().catch(() => null)) as ErrorBody);
   const disposition = res.headers.get("content-disposition") ?? "";
   const match = /filename="?([^";]+)"?/.exec(disposition);
   return { blob: await res.blob(), filename: match?.[1] ?? "download" };
@@ -173,6 +187,13 @@ export interface LoginResult {
 export interface MfaSetup {
   secret: string;
   otpauth_uri: string;
+}
+
+export interface ActivityEntry {
+  at: string;
+  action: string;
+  label: string;
+  ip: string | null;
 }
 
 export interface SessionInfo {

@@ -67,7 +67,9 @@ test("build a vault by hand, import a resume, approve drafts, write a story", as
   await page.getByRole("button", { name: "Discard selected" }).click();
   await expect(page.getByText("7 left to review.", { exact: false })).toBeVisible();
   await expect(page.getByLabel("Select Ticketing")).toHaveCount(0);
-  await expect(await reviewCount(page)).toHaveText("7");
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
+  // The server only hears about it once Undo is gone, a few seconds later.
+  await expect(await reviewCount(page)).toHaveText("7", { timeout: 15_000 });
 
   // Drafts never show as usable; the approved role shows up in Experience.
   await page.getByRole("link", { name: "All imports" }).click();

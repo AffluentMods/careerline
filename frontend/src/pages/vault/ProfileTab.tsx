@@ -1,32 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
-import { Button, Field, FullPageLoader, Notice, TextAreaField } from "../../components/ui";
+import { SaveBar } from "../../components/FormExtras";
+import { LoadError, StaleNotice } from "../../components/Load";
+import { Field, FullPageLoader, Notice, TextAreaField } from "../../components/ui";
 import { errorMessage, fieldErrors } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import { useProfile, useVaultMutations, type Profile } from "../../lib/vault";
 
 export function ProfileTab() {
   const profile = useProfile();
   if (profile.isPending) return <FullPageLoader />;
-  if (profile.isError) return <Notice>{errorMessage(profile.error)}</Notice>;
-  return <ProfileForm initial={profile.data} />;
+  if (!profile.data) return <LoadError error={profile.error} onRetry={profile.refetch} />;
+  return (
+    <>
+      <StaleNotice query={profile} />
+      <ProfileForm initial={profile.data} />
+    </>
+  );
 }
 
 function ProfileForm({ initial }: { initial: Profile }) {
   const m = useVaultMutations();
-  const [values, setValues] = useState<Profile>(initial);
+  // No copy in the browser: contact details are encrypted on the server and stay there.
+  const draft = useDraft<Profile>(null, initial);
+  const values = draft.value;
   const [saved, setSaved] = useState(false);
   const errs = fieldErrors(m.saveProfile.error);
 
   const set = (k: keyof Profile) => (v: string) => {
     setSaved(false);
-    setValues((cur) => ({ ...cur, [k]: v }));
+    draft.set((cur) => ({ ...cur, [k]: v }));
   };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setSaved(false);
     try {
-      await m.saveProfile.mutateAsync(values);
+      draft.done(await m.saveProfile.mutateAsync(values));
       setSaved(true);
     } catch {
       // shown below
@@ -67,7 +77,7 @@ function ProfileForm({ initial }: { initial: Profile }) {
           value={values.email}
           maxLength={320}
           autoComplete="email"
-          hint={errs.email}
+          error={errs.email}
           onChange={(e) => set("email")(e.target.value)}
         />
         <Field
@@ -90,12 +100,13 @@ function ProfileForm({ initial }: { initial: Profile }) {
         </div>
       </div>
       {m.saveProfile.error ? <Notice>{errorMessage(m.saveProfile.error)}</Notice> : null}
-      {saved ? <Notice tone="success">Profile saved.</Notice> : null}
-      <div>
-        <Button type="submit" busy={m.saveProfile.isPending}>
-          Save profile
-        </Button>
-      </div>
+      <SaveBar
+        dirty={draft.dirty}
+        busy={m.saveProfile.isPending}
+        label="Save profile"
+        saved={saved ? "Profile saved." : null}
+        onDiscard={draft.reset}
+      />
     </form>
   );
 }

@@ -14,7 +14,7 @@
 .assistant-off section:first-child p {
   margin: 6px 0 20px;
 }
-.assistant-off .rows + p,
+.assistant-off .examples + p,
 .chat-welcome .rows + p {
   margin-top: 14px;
 }
@@ -78,9 +78,6 @@
   padding: 11px 16px;
   border-radius: var(--radius);
   background: var(--accent-soft);
-}
-.chat-reply .link-btn {
-  margin-top: 6px;
 }
 .chat-decided {
   padding: 12px 0;
@@ -304,6 +301,41 @@
   width: 100%;
 }
 
+.examples {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-left: 14px;
+  border-left: 3px solid var(--border);
+  font-style: italic;
+}
+.chat-reply .btn {
+  margin: 4px 0 0 -10px;
+}
+.chat-ask {
+  align-items: flex-start;
+}
+.change-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+.chat-decided .change-details {
+  background: var(--surface-2);
+}
+.change-details dt {
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
 @media (max-width: 1080px) {
   .chat {
     --split: 220px;
@@ -371,5 +403,11 @@
   }
   .composer .row {
     justify-content: space-between;
+  }
+}
+@media (max-width: 860px) {
+  .chat-ask {
+    flex-direction: column;
+    align-items: stretch;
   }
 }

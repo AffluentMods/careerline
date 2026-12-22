@@ -19,6 +19,8 @@ export interface ChatItem {
   status?: "pending" | "confirmed" | "rejected" | "failed";
   result?: string;
   tool?: string;
+  /** Everything the change would write, word for word. */
+  details?: { label: string; value: string }[];
 }
 
 export interface Conversation {
@@ -157,8 +159,10 @@ export function useAssistantMutations() {
         api<ConversationDetail>(`/assistant/actions/${actionId}`, { method: "POST", body: { confirm } }),
       onSuccess: (c) => {
         store(c);
-        void qc.invalidateQueries({ queryKey: ["tracker"] });
-        void qc.invalidateQueries({ queryKey: ["discovery"] });
+        // An action can touch any part of the app.
+        for (const area of ["tracker", "discovery", "vault", "materials", "interview", "insights"]) {
+          void qc.invalidateQueries({ queryKey: [area] });
+        }
       },
     }),
     remove: useMutation({

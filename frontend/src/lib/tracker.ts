@@ -117,6 +117,8 @@ export interface Attachment {
   mime: string;
   size_bytes: number;
   created_at: string;
+  /** A copy of what was sent, kept as it was that day. */
+  sent_copy?: boolean;
 }
 
 export interface EventData {
@@ -298,10 +300,17 @@ export function formatTime(time: string): string {
   return new Date(2000, 0, 1, h!, m!).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
 }
 
-/** A timestamp as a calendar date here. Date-only values arrive as midnight UTC and keep their day. */
+/** The moment something happened, as a calendar date here. */
 export function localDate(timestamp: string): string {
-  if (timestamp.length <= 10 || /T00:00:00(\.0+)?(Z|\+00:00)$/.test(timestamp)) return timestamp.slice(0, 10);
-  return localToday(new Date(timestamp));
+  return timestamp.length <= 10 ? timestamp : localToday(new Date(timestamp));
+}
+
+/**
+ * For values that may only say a day, like the day a job was posted. Those arrive as midnight UTC and
+ * keep their day everywhere. Don't use it for moments: something can really happen at midnight UTC.
+ */
+export function postedDate(value: string): string {
+  return /T00:00:00(\.0+)?(Z|\+00:00)$/.test(value) ? value.slice(0, 10) : localDate(value);
 }
 
 /** Today, Tomorrow, the weekday for the next 6 days, then "Dec 29". */
@@ -335,6 +344,14 @@ export function formatAgo(timestamp: string, today: string = localToday()): stri
   if (ago === 1) return "yesterday";
   if (ago > 1 && ago < 7) return `${ago} days ago`;
   return formatDate(date, today);
+}
+
+/** The same with the time while it's recent, to tell two versions from one day apart: "today, 3:10 PM". */
+export function formatAgoTime(timestamp: string, today: string = localToday()): string {
+  const day = formatAgo(timestamp, today);
+  if (timestamp.length <= 10 || !/^(today|yesterday)$/.test(day)) return day;
+  const at = new Date(timestamp);
+  return `${day}, ${formatTime(`${at.getHours()}:${at.getMinutes()}`)}`;
 }
 
 /** The next thing to do, in a few words. Deadlines come without a title of their own worth showing. */
@@ -551,16 +568,23 @@ export function useTrackerMutations() {
       ),
     ),
     moveStage: useMutation(
-      m(({ id, stage, note }: { id: string; stage: Stage; note?: string }) =>
+      m(({ id, stage, note, documentIds }: { id: string; stage: Stage; note?: string; documentIds?: string[] }) =>
         api<Application>(`/tracker/applications/${id}/stage`, {
           method: "POST",
-          body: { stage, note: note ?? "", today: localToday() },
+          body: {
+            stage,
+            note: note ?? "",
+            today: localToday(),
+            ...(documentIds?.length ? { document_ids: documentIds } : {}),
+          },
         }),
       ),
     ),
-    deleteApplication: useMutation(
-      m((id: string) => api<void>(`/tracker/applications/${id}`, { method: "DELETE" })),
-    ),
+    deleteApplication: useMutation({
+      mutationFn: (id: string) => api<void>(`/tracker/applications/${id}`, { method: "DELETE" }),
+      // Not waited for: the page that was open belongs to the application that's gone.
+      onSuccess: () => void onSuccess(),
+    }),
     addEvent: useMutation(
       m(({ applicationId, body }: { applicationId: string; body: Partial<TimelineEvent> & { kind: EventKind } }) =>
         api<TimelineEvent>(`/tracker/applications/${applicationId}/events`, { method: "POST", body }),
@@ -572,7 +596,13 @@ export function useTrackerMutations() {
         const type = attachmentType(file);
         if (!type) throw new ApiError(415, "unsupported_file", "Attach a PDF, Word, PNG, JPEG, or text file.");
         const q = eventId ? `?event_id=${eventId}` : "";
-        return apiUpload<Attachment>(`/tracker/applications/${applicationId}/attachments${q}`, file, type, file.name);
+        return apiUpload<Attachment>(
+          `/tracker/applications/${applicationId}/attachments${q}`,
+          file,
+          type,
+          file.name,
+          "That file is too large. The limit is 10 MB.",
+        );
       }),
     ),
     deleteAttachment: useMutation(
@@ -625,6 +655,9 @@ export function useTrackerMutations() {
     ),
   };
 }
+
+/** Interviews, reminders and deadlines as a calendar file. */
+export const CALENDAR_URL = "/api/v1/tracker/calendar.ics";
 
 export function downloadUrl(attachmentId: string): string {
   return `/api/v1/tracker/attachments/${attachmentId}/download`;

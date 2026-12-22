@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Pieces of a posting that the Jobs list, its details and the full page share. */
+import { useId } from "react";
 import { useNavigate } from "react-router-dom";
+import { AiError } from "../../components/AiError";
 import { useToast } from "../../components/Toast";
 import { Button, FitBadge, Notice, ProofRow } from "../../components/ui";
 import { useAiMutations, useAiSettings } from "../../lib/ai";
 import { errorMessage } from "../../lib/api";
 import {
   CLEARANCE_LABEL,
+  isLimited,
   MODE_LABEL,
   SHIFT_OPTIONS,
   signed,
   useDiscoveryMutations,
   type Posting,
+  type PostingChange,
   type PostingDetail,
 } from "../../lib/discovery";
-import { formatAgo, formatDate, formatPay, localDate } from "../../lib/tracker";
+import { formatAgo, formatDate, formatPay, localDate, postedDate, sentenceCase } from "../../lib/tracker";
 
 const TARGET_LABEL = { above: "Above your target", within: "Around your target", below: "Below your target" };
 
@@ -59,7 +63,7 @@ export function PostingFacts({ posting }: { posting: Posting }) {
 
 /** "Northgate Shipping Co., posted yesterday" */
 export function postingByline(p: Posting): string {
-  return [p.company, p.posted_at ? `posted ${formatAgo(p.posted_at)}` : ""].filter(Boolean).join(", ");
+  return [p.company, p.posted_at ? `posted ${formatAgo(postedDate(p.posted_at))}` : ""].filter(Boolean).join(", ");
 }
 
 /** "Keyword fit 72, +10 public employer, -3 stretch" */
@@ -69,12 +73,63 @@ export function scoreSummary(score: NonNullable<Posting["score"]>): string {
   return `${parts.join(", ")}${score.stale ? " (your vault changed since)" : ""}`;
 }
 
-export function ScoreBadge({ score }: { score: Posting["score"] }) {
-  return <FitBadge score={score?.score} title={score ? scoreSummary(score) : undefined} />;
+export function ScoreBadge({ posting: p }: { posting: Posting | PostingDetail }) {
+  return <FitBadge score={p.score?.score} title={p.score ? scoreSummary(p.score) : undefined} limited={isLimited(p)} />;
+}
+
+/** "Pay changed from $80K to $95K a year" */
+export function changeText(c: PostingChange): string {
+  if (c.field === "reopened") return "Open again after it looked closed";
+  const name = { pay: "Pay", closes_on: "Closing date", title: "Title" }[c.field];
+  const say = (v: string | null) =>
+    !v ? "" : c.field === "closes_on" && /^\d{4}-\d\d-\d\d/.test(v) ? formatDate(v.slice(0, 10)) : v;
+  const [from, to] = [say(c.old), say(c.new)];
+  if (from && to) return `${name} changed from ${from} to ${to}`;
+  if (to) return `${name} added: ${to}`;
+  return `${name} removed${from ? `, it was ${from}` : ""}`;
+}
+
+/** What changed in the posting since it was found, newest first. */
+export function PostingChanges({ posting: p }: { posting: Posting }) {
+  if (!p.changes?.length) return null;
+  return (
+    <section className="stack-sm" aria-label="What changed">
+      <h2>What changed</h2>
+      <ul className="rows tight">
+        {p.changes.map((c, i) => (
+          <li key={i}>
+            <span className="grow">{changeText(c)}</span>
+            <span className="muted">{sentenceCase(formatAgo(c.at))}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** One short line for a list row: the newest change. */
+function ChangeLine({ posting: p }: { posting: Posting }) {
+  const c = p.changes?.[0];
+  const at = c?.at ?? p.reopened_at;
+  if (!at) return null;
+  const what =
+    !c || c.field === "reopened"
+      ? "Open again"
+      : `${{ pay: "Pay", closes_on: "Closing date", title: "Title" }[c.field]} changed`;
+  return (
+    <p className="small text-ok">
+      {what} {formatAgo(at)}
+    </p>
+  );
 }
 
 /** What the last freshness check found, for jobs that are closed or couldn't be checked. */
 export function FreshnessNote({ posting: p }: { posting: Posting }) {
+  if (p.expired && p.freshness !== "closed") {
+    return (
+      <p className="small text-danger">The closing date{p.closes_on ? `, ${formatDate(p.closes_on)},` : ""} has passed.</p>
+    );
+  }
   if (p.freshness === "closed") {
     return (
       <p className="small text-danger">
@@ -90,7 +145,7 @@ export function FreshnessNote({ posting: p }: { posting: Posting }) {
       </p>
     );
   }
-  return null;
+  return <ChangeLine posting={p} />;
 }
 
 /** What was found about the posting: employer type, contract, years asked... */
@@ -126,11 +181,16 @@ export function usePostingActions() {
   const toast = useToast();
   const navigate = useNavigate();
 
-  function toggle(p: Posting, to: "saved" | "dismissed") {
-    if (p.status === "tracked") return;
+  async function toggle(p: Posting, to: "saved" | "dismissed") {
+    if (p.status === "tracked" || (m.setStatus.isPending && m.setStatus.variables?.id === p.id)) return;
     const before = p.status;
     const next = before === to ? "new" : to;
-    m.setStatus.mutate({ id: p.id, status: next });
+    try {
+      await m.setStatus.mutateAsync({ id: p.id, status: next });
+    } catch (err) {
+      toast.push(`"${p.title}" wasn't changed. ${errorMessage(err)}`);
+      return;
+    }
     const text =
       to === "saved"
         ? next === "saved"
@@ -139,13 +199,20 @@ export function usePostingActions() {
         : next === "dismissed"
           ? `Dismissed "${p.title}"`
           : `Restored "${p.title}"`;
-    toast.push(text, { label: "Undo", onClick: () => m.setStatus.mutate({ id: p.id, status: before }) });
+    toast.push(text, {
+      label: "Undo",
+      onClick: () =>
+        m.setStatus.mutate(
+          { id: p.id, status: before },
+          { onError: (err) => toast.push(`That wasn't undone. ${errorMessage(err)}`) },
+        ),
+    });
   }
 
   return {
     m,
-    toggleSaved: (p: Posting) => toggle(p, "saved"),
-    toggleDismissed: (p: Posting) => toggle(p, "dismissed"),
+    toggleSaved: (p: Posting) => void toggle(p, "saved"),
+    toggleDismissed: (p: Posting) => void toggle(p, "dismissed"),
     track: async (p: Posting) => {
       try {
         const tracked = await m.track.mutateAsync(p.id);
@@ -158,30 +225,49 @@ export function usePostingActions() {
   };
 }
 
-/** "Track this job", or the way to it once it's tracked. */
-export function TrackButton({ posting: p }: { posting: Posting }) {
+/** "I'm applying", or the way to it once it's tracked. */
+function TrackButton({ posting: p }: { posting: Posting }) {
   const { m, track } = usePostingActions();
   const navigate = useNavigate();
   return p.application_id ? (
     <Button onClick={() => navigate(`/tracker/applications/${p.application_id}`)}>Open in Tracker</Button>
   ) : (
     <Button busy={m.track.isPending} onClick={() => void track(p)}>
-      Track this job
+      I&apos;m applying
     </Button>
   );
 }
 
-export function SaveButton({ posting: p }: { posting: Posting }) {
+/** The three choices about a job, with a line on how they differ. */
+export function PostingActions({ posting: p }: { posting: Posting }) {
+  const hint = useId();
+  if (p.status === "tracked") return <TrackButton posting={p} />;
+  return (
+    <div className="posting-actions stack-sm">
+      <div className="row" role="group" aria-label="What to do with this job" aria-describedby={hint}>
+        <TrackButton posting={p} />
+        <SaveButton posting={p} />
+        <DismissButton posting={p} />
+      </div>
+      <p id={hint} className="muted small">
+        &ldquo;I&apos;m applying&rdquo; adds the job to your Tracker, with reminders and notes. &ldquo;Save for later&rdquo;
+        only keeps it under Saved.
+      </p>
+    </div>
+  );
+}
+
+function SaveButton({ posting: p }: { posting: Posting }) {
   const { toggleSaved } = usePostingActions();
   if (p.status === "tracked") return null;
   return (
     <Button variant="secondary" onClick={() => toggleSaved(p)}>
-      {p.status === "saved" ? "Unsave" : "Save"}
+      {p.status === "saved" ? "Remove from Saved" : "Save for later"}
     </Button>
   );
 }
 
-export function DismissButton({ posting: p }: { posting: Posting }) {
+function DismissButton({ posting: p }: { posting: Posting }) {
   const { toggleDismissed } = usePostingActions();
   if (p.status === "tracked") return null;
   return (
@@ -204,8 +290,11 @@ export function WhyItFits({ posting: p }: { posting: PostingDetail }) {
     <div className="stack">
       {!sd ? <p className="muted">Not scored yet. Scores use only your verified vault facts.</p> : null}
       {sd?.stale ? <Notice tone="info">Your vault changed since this was scored. It will be rescored shortly.</Notice> : null}
-      {found === 1 ? (
-        <p className="muted">Only 1 requirement was found in this posting, so read it yourself too.</p>
+      {found && isLimited(p) ? (
+        <p className="muted">
+          Only {found} requirement{found === 1 ? " was" : "s were"} found in this posting, so the score is a rough guess.
+          Read it yourself too.
+        </p>
       ) : sd?.summary ? (
         <p className="muted prose">{sd.summary}</p>
       ) : null}
@@ -256,7 +345,7 @@ export function WhyItFits({ posting: p }: { posting: PostingDetail }) {
           </Button>
         ) : null}
       </div>
-      {ai.score.error ? <Notice>{errorMessage(ai.score.error)}</Notice> : null}
+      {ai.score.error ? <AiError error={ai.score.error} /> : null}
     </div>
   );
 }

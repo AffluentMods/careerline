@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
+import { AiError } from "../../components/AiError";
+import { CopyButton } from "../../components/CopyButton";
 import { CloseIcon, DocIcon, PlusIcon } from "../../components/icons";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
 import { PageHead, SectionMenu } from "../../components/PageHead";
 import { Button, ConfirmRow, FullPageLoader, Notice } from "../../components/ui";
@@ -15,6 +18,7 @@ import {
   type ChatAttachment,
   type ChatItem,
 } from "../../lib/assistant";
+import { useDraft } from "../../lib/drafts";
 
 /** How each kind of change is asked about, and what its button says. */
 const CHANGES: Record<string, { ask: string; yes: string }> = {
@@ -46,17 +50,23 @@ export function AssistantPage() {
   const navigate = useNavigate();
 
   if (ai.isPending) return <FullPageLoader />;
-  const aiOn = Boolean(ai.data && ai.data.provider !== "none");
+  // Not knowing whether AI is on isn't the same as knowing that it's off.
+  if (!ai.data) {
+    return (
+      <div className="page">
+        <PageHead inBar title="Assistant" sub={PROMISE} />
+        <LoadError error={ai.error} onRetry={ai.refetch} />
+      </div>
+    );
+  }
+  const aiOn = ai.data.provider !== "none";
   const list = conversations.data ?? [];
   // Changes proposed through API keys need deciding even when no AI provider is set up here.
   const visible = aiOn ? list : list.filter((c) => c.source === "api");
 
   if (!aiOn && !visible.length) return <NotSetUp />;
 
-  async function startNew() {
-    const c = await m.create.mutateAsync();
-    navigate(`/assistant/${c.id}`);
-  }
+  const startNew = () => m.create.mutate(undefined, { onSuccess: (c) => navigate(`/assistant/${c.id}`) });
 
   return (
     <div className="page">
@@ -64,7 +74,7 @@ export function AssistantPage() {
         <aside className="split-side chat-side" aria-label="Conversations">
           <h1>Assistant</h1>
           {aiOn ? (
-            <Button variant="secondary" className="chat-new" busy={m.create.isPending} onClick={() => void startNew()}>
+            <Button variant="secondary" className="chat-new" busy={m.create.isPending} onClick={startNew}>
               <PlusIcon />
               New conversation
             </Button>
@@ -73,6 +83,10 @@ export function AssistantPage() {
               Chatting needs an AI model. <Link to="/settings/ai">Choose one</Link>
             </p>
           )}
+          {m.create.error ? <Notice>{errorMessage(m.create.error)}</Notice> : null}
+          {conversations.isError && !conversations.data ? (
+            <LoadError error={conversations.error} onRetry={conversations.refetch} />
+          ) : null}
           <nav className="idx" aria-label="Your conversations">
             {visible.map((c) => (
               <NavLink key={c.id} to={`/assistant/${c.id}`}>
@@ -122,10 +136,10 @@ function NotSetUp() {
           </Link>
         </section>
         <section>
-          <h2>What you can ask</h2>
-          <ul className="rows">
+          <h2>Examples of what you can ask</h2>
+          <ul className="examples muted">
             {SUGGESTIONS.map((s) => (
-              <li key={s}>{s}</li>
+              <li key={s}>&ldquo;{s}&rdquo;</li>
             ))}
           </ul>
           <p className="muted">It never sends messages for you.</p>
@@ -138,17 +152,15 @@ function NotSetUp() {
 function Suggestions() {
   const m = useAssistantMutations();
   const navigate = useNavigate();
-  async function start(text: string) {
-    const c = await m.create.mutateAsync();
-    navigate(`/assistant/${c.id}`, { state: { draft: text } });
-  }
+  const start = (text: string) =>
+    m.create.mutate(undefined, { onSuccess: (c) => navigate(`/assistant/${c.id}`, { state: { ask: text } }) });
   return (
     <section>
       <h2>What you can ask</h2>
       <ul className="rows">
         {SUGGESTIONS.map((s) => (
           <li key={s}>
-            <button type="button" className="pick-row" disabled={m.create.isPending} onClick={() => void start(s)}>
+            <button type="button" className="pick-row" disabled={m.create.isPending} onClick={() => start(s)}>
               {s}
             </button>
           </li>
@@ -173,6 +185,21 @@ function Files({ names, label }: { names: string[]; label: string }) {
   );
 }
 
+/** Every word the change would save, so nothing is agreed to unseen. */
+function Details({ item }: { item: ChatItem }) {
+  if (!item.details?.length) return null;
+  return (
+    <dl className="change-details">
+      {item.details.map((d, i) => (
+        <div key={i}>
+          <dt>{d.label}</dt>
+          <dd className="plain-text">{d.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function Change({ item }: { item: ChatItem }) {
   const m = useAssistantMutations();
   const change = CHANGES[item.tool ?? ""] ?? OTHER_CHANGE;
@@ -182,6 +209,12 @@ function Change({ item }: { item: ChatItem }) {
     return (
       <li className="chat-decided">
         <p>{item.text}</p>
+        {item.details?.length ? (
+          <details>
+            <summary>What it wrote</summary>
+            <Details item={item} />
+          </details>
+        ) : null}
         <p className="muted small">
           {item.status === "confirmed" ? "Done" : item.status === "rejected" ? "You said no" : "Couldn't be done"}
           {item.result ? `: ${item.result}` : ""}
@@ -190,10 +223,11 @@ function Change({ item }: { item: ChatItem }) {
     );
   }
   return (
-    <li className="ask row-between">
+    <li className="ask row-between chat-ask">
       <div className="grow">
         <p className="strong">{change.ask}</p>
         <p>{item.text}</p>
+        <Details item={item} />
         {m.decide.error ? <Notice>{errorMessage(m.decide.error)}</Notice> : null}
       </div>
       <div className="row nowrap">
@@ -215,7 +249,6 @@ function Change({ item }: { item: ChatItem }) {
 }
 
 function Message({ item }: { item: ChatItem }) {
-  const [copied, setCopied] = useState(false);
   if (item.role === "tool") {
     return (
       <li className="muted small">
@@ -231,17 +264,9 @@ function Message({ item }: { item: ChatItem }) {
       {item.attachments?.length ? <Files names={item.attachments} label="Attached files" /> : null}
       {item.text ? <p className="plain-text">{item.text}</p> : null}
       {mine ? null : (
-        <button
-          type="button"
-          className="link-btn small"
-          onClick={() => {
-            void navigator.clipboard?.writeText(item.text);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1800);
-          }}
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <div>
+          <CopyButton text={item.text} label="Copy this answer" variant="ghost" />
+        </div>
       )}
     </li>
   );
@@ -252,7 +277,10 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
   const m = useAssistantMutations();
   const navigate = useNavigate();
   const location = useLocation();
-  const [text, setText] = useState(() => (location.state as { draft?: string } | null)?.draft ?? "");
+  const draft = useDraft(`chat-${id}`, "", { ask: false });
+  const { value: text, set: setText } = draft;
+  const ask = (location.state as { ask?: string } | null)?.ask;
+  const asked = useRef(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -265,8 +293,18 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [count, m.send.isPending]);
 
+  // An example question that was clicked goes out by itself, once.
+  const { mutate: send } = m.send;
+  const empty = conv.data !== undefined && count === 0;
+  useEffect(() => {
+    if (!ask || asked.current || !empty || !canChat) return;
+    asked.current = true;
+    navigate(location.pathname, { replace: true, state: null });
+    send({ id, text: ask }, { onError: () => setText(ask) });
+  }, [ask, empty, canChat, id, location.pathname, navigate, send, setText]);
+
   if (conv.isPending) return <FullPageLoader />;
-  if (conv.isError) return <Notice>{errorMessage(conv.error)}</Notice>;
+  if (!conv.data) return <LoadError error={conv.error} onRetry={conv.refetch} />;
   const c = conv.data;
 
   async function addFiles(picked: File[]) {
@@ -349,23 +387,30 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
         <ConfirmRow
           action="Delete"
           busy={m.remove.isPending}
-          onConfirm={async () => {
-            await m.remove.mutateAsync(c.id);
-            navigate("/assistant");
-          }}
+          onConfirm={() => m.remove.mutate(c.id, { onSuccess: () => navigate("/assistant") })}
           onCancel={() => setDeleting(false)}
         >
           Delete this conversation? Changes you confirmed stay.
         </ConfirmRow>
       ) : null}
+      {m.remove.error ? <Notice>{errorMessage(m.remove.error)}</Notice> : null}
+      <StaleNotice query={conv} />
       <ol className="chat-list" aria-live="polite">
         {c.messages.map((item) => (
           <Message key={item.id} item={item} />
         ))}
         {m.send.isPending ? (
-          <li className="row muted">
-            <span className="spinner" aria-hidden="true" /> Thinking
-          </li>
+          <>
+            {m.send.variables.text ? (
+              <li className="chat-mine">
+                <span className="sr-only">You:</span>
+                <p className="plain-text">{m.send.variables.text}</p>
+              </li>
+            ) : null}
+            <li className="row muted">
+              <span className="spinner" aria-hidden="true" /> Thinking
+            </li>
+          </>
         ) : null}
       </ol>
       <div ref={endRef} />
@@ -377,7 +422,7 @@ function Chat({ id, canChat }: { id: string; canChat: boolean }) {
       ) : canChat ? (
         <form className="chat-foot" onSubmit={submit}>
           {uploadError ? <Notice>{uploadError}</Notice> : null}
-          {m.send.error ? <Notice>{errorMessage(m.send.error)}</Notice> : null}
+          {m.send.error ? <AiError error={m.send.error} /> : null}
           {attachments.length ? (
             <ul className="chat-files" aria-label="Files ready to send">
               {attachments.map((a, idx) => (

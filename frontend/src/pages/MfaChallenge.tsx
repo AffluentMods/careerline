@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { AuthLayout } from "../components/AuthLayout";
+import { ServerDown } from "../components/ServerDown";
 import { Button, Field, FullPageLoader, Notice } from "../components/ui";
 import { ApiError, api, errorMessage } from "../lib/api";
-import { useAuthStatus, useRefreshAuth, useSignOut } from "../lib/auth";
+import { useAuthStatus, useSignedIn, useSignOut } from "../lib/auth";
+import { safeNext, withNext } from "../lib/next";
 
 export function MfaChallengePage() {
   const status = useAuthStatus();
-  const refresh = useRefreshAuth();
+  const signedIn = useSignedIn();
+  const [params] = useSearchParams();
+  const next = safeNext(params.get("next"));
   const signOut = useSignOut();
   const navigate = useNavigate();
   const [code, setCode] = useState("");
@@ -17,8 +21,9 @@ export function MfaChallengePage() {
   const [busy, setBusy] = useState(false);
 
   if (status.isPending) return <FullPageLoader />;
-  if (status.data?.session === "active") return <Navigate to="/" replace />;
-  if (status.data?.session !== "mfa_pending") return <Navigate to="/login" replace />;
+  if (!status.data) return <ServerDown query={status} />;
+  if (status.data.session === "active") return <Navigate to={next} replace />;
+  if (status.data.session !== "mfa_pending") return <Navigate to={withNext("/login", next)} replace />;
 
   async function verify(entered: string) {
     if (busy) return;
@@ -26,12 +31,12 @@ export function MfaChallengePage() {
     setError(null);
     try {
       await api("/auth/mfa/verify", { method: "POST", body: { code: entered } });
-      await refresh();
-      navigate("/", { replace: true });
+      await signedIn();
+      navigate(next, { replace: true });
     } catch (err) {
       if (err instanceof ApiError && (err.code === "mfa_locked" || err.code === "unauthenticated")) {
-        await refresh();
-        navigate("/login", { replace: true });
+        await signedIn();
+        navigate(withNext("/login", next), { replace: true });
         return;
       }
       setError(errorMessage(err));

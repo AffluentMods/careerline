@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from "react";
 import { ConfirmIdentity } from "../../components/ConfirmIdentity";
+import { LoadError, Placeholder, StaleNotice } from "../../components/Load";
 import { Button, FullPageLoader, Notice, SettingRow } from "../../components/ui";
 import { ApiError, errorMessage, type AuthStatus, type User } from "../../lib/api";
 import { useAuthStatus, useMe } from "../../lib/auth";
@@ -29,6 +30,14 @@ export function DataPage() {
           <Export user={me.data} status={status.data} />
           <Import user={me.data} status={status.data} />
         </>
+      ) : me.isError || status.isError ? (
+        <LoadError
+          error={me.error ?? status.error}
+          onRetry={() => {
+            void me.refetch();
+            void status.refetch();
+          }}
+        />
       ) : (
         <FullPageLoader />
       )}
@@ -79,11 +88,20 @@ function Export({ user, status }: { user: User; status: AuthStatus }) {
           user={user}
           status={status}
           action="export your data"
-          onConfirmed={() => void run()}
+          onConfirmed={() => {
+            // Back to the button first, so it can show the progress.
+            setConfirming(false);
+            void run();
+          }}
           onCancel={() => setConfirming(false)}
         />
       ) : null}
       {error ? <Notice>{error}</Notice> : null}
+      {busy ? (
+        <p className="muted" role="status">
+          Putting your export together. With many files this takes a while.
+        </p>
+      ) : null}
       {done ? <Notice tone="success">Your export is downloading.</Notice> : null}
       <p className="muted small">
         Passwords, two-step sign-in, AI keys, source keys and notification addresses are left out.
@@ -120,7 +138,9 @@ function Import({ user, status }: { user: User; status: AuthStatus }) {
             type="file"
             accept=".zip,application/zip"
             className="sr-only"
+            disabled={imp.isPending}
             onChange={(e) => {
+              setConfirming(false);
               setFile(e.target.files?.[0] ?? null);
               setResult(null);
               imp.reset();
@@ -138,10 +158,15 @@ function Import({ user, status }: { user: User; status: AuthStatus }) {
             <Button busy={imp.isPending} onClick={() => void run()}>
               Import
             </Button>
-            <Button variant="ghost" onClick={() => setFile(null)}>
+            <Button variant="ghost" disabled={imp.isPending} onClick={() => setFile(null)}>
               Cancel
             </Button>
           </div>
+          {imp.isPending ? (
+            <p className="muted" role="status">
+              Importing. Keep this page open until it&apos;s done.
+            </p>
+          ) : null}
         </div>
       ) : null}
       {confirming ? (
@@ -149,7 +174,11 @@ function Import({ user, status }: { user: User; status: AuthStatus }) {
           user={user}
           status={status}
           action="import data"
-          onConfirmed={() => void run()}
+          onConfirmed={() => {
+            // Back to the button first, so it can show the progress.
+            setConfirming(false);
+            void run();
+          }}
           onCancel={() => setConfirming(false)}
         />
       ) : null}
@@ -174,7 +203,9 @@ function Backups() {
   const backups = useBackups(true);
   return (
     <SettingRow title="Backups" hint="Encrypted copies of the whole database. Only the owner sees this.">
-      {backups.isError ? <Notice>{errorMessage(backups.error)}</Notice> : null}
+      {backups.isPending ? <Placeholder rows={2} label="Loading backups" /> : null}
+      {backups.isError && !backups.data ? <LoadError error={backups.error} onRetry={backups.refetch} /> : null}
+      <StaleNotice query={backups} />
       {backups.data?.enabled === false ? (
         <div className="ask">
           <p className="due">Backups are off</p>
@@ -196,13 +227,20 @@ function BackupList({ b }: { b: BackupStatus }) {
     const time = new Date(iso);
     return `${formatDay(localDate(iso))}, ${formatTime(`${time.getHours()}:${time.getMinutes()}`)}`;
   };
-  const newest = files[0];
+  const newest = b.last_success_at ?? files[0]?.created_at;
   return (
     <>
       {b.last_job_status === "failed" ? <Notice>The last backup failed: {b.last_job_error}</Notice> : null}
+      {b.stale && b.last_job_status !== "failed" ? (
+        <Notice>
+          There&apos;s been no good backup for longer than planned. Choose &quot;Back up now&quot;, and check that
+          CareerLine keeps running.
+        </Notice>
+      ) : null}
+      {b.copy_error ? <Notice>The second copy failed: {b.copy_error}</Notice> : null}
       <div className="set-line">
         <div>
-          <p className="strong">{newest ? `Last backup: ${when(newest.created_at)}` : "No backups yet"}</p>
+          <p className="strong">{newest ? `Last backup: ${when(newest)}` : "No backups yet"}</p>
           <p className="muted small">
             Every {b.interval_hours} hours, keeping the newest {b.keep}
           </p>
@@ -220,6 +258,15 @@ function BackupList({ b }: { b: BackupStatus }) {
         Saved to <code>{b.directory}</code>, encrypted with a key from <code>{b.key_source}</code>. Keep a copy of your{" "}
         <code>.env</code> file somewhere else, or the backups can&apos;t be opened.
       </p>
+      {b.copy_directory ? (
+        <p>
+          Every backup is also copied to <code>{b.copy_directory}</code>.
+        </p>
+      ) : b.copy_directory === "" ? (
+        <p className="muted small">
+          A disk can fail. Set <code>CAREERLINE_BACKUP_COPY_DIR</code> to a folder on another disk to keep a second copy.
+        </p>
+      ) : null}
       {files.length ? (
         <details>
           <summary>

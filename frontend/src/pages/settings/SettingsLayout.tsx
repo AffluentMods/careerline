@@ -25,7 +25,9 @@ export function notifyState(s: NotifySettings): string {
 export function backupState(b: BackupStatus): string {
   if (!b.enabled) return "Backups are off";
   if (b.last_job_status === "failed") return "The last backup failed";
-  const newest = b.files.map((f) => f.created_at).sort().at(-1);
+  if (b.copy_error) return "The second copy failed";
+  if (b.stale) return "No recent backup";
+  const newest = b.last_success_at ?? b.files.map((f) => f.created_at).sort().at(-1);
   return newest ? `Backed up ${formatAgo(newest)}` : "No backups yet";
 }
 

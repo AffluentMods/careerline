@@ -179,6 +179,52 @@ describe("assistant page", () => {
     expect(screen.getByRole("button", { name: "Add reminder" })).toBeEnabled();
   });
 
+  it("shows every word a proposed change would save", async () => {
+    mockApi((url) =>
+      url.endsWith("/assistant/conversations/c1")
+        ? json(
+            conversation({
+              pending: 1,
+              messages: [
+                {
+                  id: "a1",
+                  role: "action",
+                  text: "Add a note",
+                  status: "pending",
+                  tool: "add_note",
+                  details: [
+                    { label: "Title", value: "Phone call" },
+                    { label: "Text", value: "First line\nand the last line of a long note" },
+                  ],
+                },
+              ],
+            }),
+          )
+        : undefined,
+    );
+    renderAt("/assistant/c1");
+    expect(await screen.findByText("Phone call")).toBeInTheDocument();
+    expect(screen.getByText(/and the last line of a long note/)).toBeInTheDocument();
+  });
+
+  it("sends an example question as soon as it's picked, once", async () => {
+    const calls = mockApi((url, init) => {
+      if (url.endsWith("/assistant/conversations") && init?.method === "POST") return json(conversation({ id: "n1" }), 201);
+      if (url.endsWith("/assistant/conversations/n1")) return json(conversation({ id: "n1" }));
+      if (url.endsWith("/messages")) return json(conversation({ id: "n1", messages: [{ id: "m1", role: "assistant", text: "Here you go." }] }));
+      return undefined;
+    });
+    renderAt("/assistant");
+    const list = (await screen.findByRole("heading", { name: "What you can ask" })).closest("section")!;
+    const first = within(list).getAllByRole("button")[0]!;
+    const text = first.textContent;
+    await userEvent.click(first);
+    expect(await screen.findByText("Here you go.")).toBeInTheDocument();
+    const sent = calls.filter((c) => c.url.endsWith("/messages"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toMatchObject({ text });
+  });
+
   it("keeps the draft when sending fails", async () => {
     mockApi((url, init) => {
       if (url.endsWith("/assistant/conversations/c1")) return json(conversation());

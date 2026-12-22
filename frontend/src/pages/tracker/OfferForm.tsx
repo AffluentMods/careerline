@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
+import { DraftNotice } from "../../components/FormExtras";
 import { Button, Field, Notice, SelectField, TextAreaField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import {
   annualCents,
   centsToInput,
@@ -12,6 +14,7 @@ import {
   type OfferInput,
   type PayPeriod,
 } from "../../lib/tracker";
+import { useLeave } from "../../lib/unsaved";
 
 export type OfferField = "bonus" | "pto_days" | "schedule" | "commute_minutes" | "equity_notes" | "benefits_notes" | "growth_notes";
 
@@ -23,20 +26,24 @@ function intOrNull(value: string): number | null {
 }
 
 export function OfferForm({
+  applicationId,
   initial,
   defaultCurrency,
   focus,
   onSubmit,
   onCancel,
 }: {
+  applicationId: string;
   initial: Offer | null;
   /** The field to start in, when a blank one was picked. */
   focus?: OfferField;
   defaultCurrency: string;
   onSubmit: (body: OfferInput) => Promise<unknown>;
-  onCancel?: () => void;
+  /** Closes the form: after saving, and on Cancel. */
+  onCancel: () => void;
 }) {
-  const [v, setV] = useState({
+  const leave = useLeave();
+  const draft = useDraft(`offer-${applicationId}`, {
     base: centsToInput(initial?.base_cents),
     base_period: initial?.base_period ?? "year",
     currency: initial?.currency ?? defaultCurrency,
@@ -51,9 +58,10 @@ export function OfferForm({
     benefits_notes: initial?.benefits_notes ?? "",
     deadline: initial?.deadline ?? "",
   });
+  const v = draft.value;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof v) => (value: string) => setV((cur) => ({ ...cur, [k]: value }));
+  const set = (k: keyof typeof v) => (value: string) => draft.set((cur) => ({ ...cur, [k]: value }));
 
   const start = (k: OfferField) => (focus === k ? { "data-autofocus": true } : {});
 
@@ -93,7 +101,8 @@ export function OfferForm({
         benefits_notes: v.benefits_notes,
         deadline: v.deadline || null,
       });
-      setBusy(false);
+      draft.done();
+      onCancel();
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -102,6 +111,7 @@ export function OfferForm({
 
   return (
     <form className="stack" onSubmit={submit}>
+      <DraftNotice draft={draft} />
       <div className="form-grid">
         <Field label="Base pay" required inputMode="decimal" value={v.base} hint={preview} onChange={(e) => set("base")(e.target.value)} />
         <SelectField
@@ -147,11 +157,9 @@ export function OfferForm({
         <Button type="submit" busy={busy}>
           Save offer
         </Button>
-        {onCancel ? (
-          <Button type="button" variant="ghost" onClick={onCancel}>
-            Cancel
-          </Button>
-        ) : null}
+        <Button type="button" variant="ghost" onClick={() => leave(onCancel)}>
+          Cancel
+        </Button>
       </div>
     </form>
   );

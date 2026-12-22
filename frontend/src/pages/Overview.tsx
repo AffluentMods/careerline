@@ -2,14 +2,16 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { PlusIcon } from "../components/icons";
+import { LoadError, Placeholder, StaleNotice } from "../components/Load";
 import { Menu } from "../components/Menu";
 import { PageHead } from "../components/PageHead";
 import { Button, FitBadge } from "../components/ui";
 import { useAiSettings } from "../lib/ai";
 import { useMe } from "../lib/auth";
-import { usePostings, useSources, type Posting } from "../lib/discovery";
-import { useFollowUps, type FollowUpItem } from "../lib/followups";
+import { isLimited, usePostings, useSources, type Posting } from "../lib/discovery";
+import { useQuiet, type FollowUpItem } from "../lib/followups";
 import { greeting } from "../lib/greeting";
+import { useReminderActions } from "../lib/reminders";
 import {
   dueInWords,
   formatPay,
@@ -17,11 +19,10 @@ import {
   OPEN_STAGES,
   STAGE_LABEL,
   useAgenda,
-  useTrackerMutations,
   useTrackerSummary,
   type AgendaItem,
 } from "../lib/tracker";
-import { draftClaim, entryTitle, useEntries, useSummary } from "../lib/vault";
+import { draftClaim, entryTitle, sectionOf, useEntries, useSummary } from "../lib/vault";
 import { AgendaRow, agendaTitle } from "./tracker/AgendaTab";
 import { FollowUpDrawer } from "./tracker/FollowUps";
 
@@ -88,19 +89,30 @@ export function OverviewPage() {
   const entries = useEntries();
   const sources = useSources();
   const ai = useAiSettings();
-  const followUps = useFollowUps();
+  const followUps = useQuiet();
   const agendaQuery = useAgenda(today, 7);
   const tracker = useTrackerSummary(today);
   const matches = usePostings("matches");
-  const m = useTrackerMutations();
+  const reminders = useReminderActions();
   const [noteFor, setNoteFor] = useState<FollowUpItem | null>(null);
 
-  const agenda = agendaQuery.data ?? [];
+  const agenda = (agendaQuery.data ?? []).filter((a) => !reminders.isGone(a.id));
   const quiet = followUps.data ?? [];
   const fresh = worthALook(matches.data?.items ?? []);
   const matchTotal = matches.data?.counts.matches ?? 0;
+  // Nothing may read as "all clear" before the answers are in.
+  const parts = [agendaQuery, followUps, matches];
+  const loading = parts.some((q) => q.isPending);
+  const missing = parts.some((q) => q.isError && !q.data);
+  const setupFailed = [summary, sources].find((q) => q.isError && !q.data);
+  const sentence = loading
+    ? "Checking what's due..."
+    : missing && !agenda.length && !quiet.length && !fresh.length
+      ? "Some of this page couldn't be loaded."
+      : todaySentence(agenda, quiet.length, fresh.length, today);
   const drafts = summary.data?.needs_review ?? 0;
   const firstDraft = entries.data?.find((e) => !e.verified);
+  const draftsTo = firstDraft ? `/vault/${sectionOf(firstDraft, entries.data ?? [])}` : "/vault/experience";
   const failing = (sources.data ?? []).filter((s) => s.enabled && s.last_status === "error");
   const verified = summary.data ? Object.values(summary.data.kinds).reduce((n, k) => n + k.verified, 0) : 1;
 
@@ -141,7 +153,7 @@ export function OverviewPage() {
       <PageHead
         inBar
         title={greeting(me.data?.display_name)}
-        sub={todaySentence(agenda, quiet.length, fresh.length, today)}
+        sub={sentence}
         actions={
           <Menu
             label="Add"
@@ -160,6 +172,14 @@ export function OverviewPage() {
         }
       />
 
+      <StaleNotice query={[...parts, summary, sources, tracker]} />
+      {setupFailed ? (
+        <LoadError
+          title="Your vault or your sources couldn't be loaded."
+          error={setupFailed.error}
+          onRetry={setupFailed.refetch}
+        />
+      ) : null}
       <div className="with-side today">
         <div className="stack-lg">
           {topFailing ? (
@@ -191,7 +211,9 @@ export function OverviewPage() {
                     Open
                   </Link>
                 ) : (
-                  <Button onClick={() => m.updateReminder.mutate({ id: topDue.id, body: { done: true } })}>Mark done</Button>
+                  <Button busy={reminders.busy} onClick={() => reminders.setDone(topDue)}>
+                    Mark done
+                  </Button>
                 )
               }
             >
@@ -219,7 +241,11 @@ export function OverviewPage() {
                 Open agenda
               </Link>
             </div>
-            {week.length ? (
+            {agendaQuery.isPending ? (
+              <Placeholder label="Loading this week" />
+            ) : !agendaQuery.data ? (
+              <LoadError error={agendaQuery.error} onRetry={agendaQuery.refetch} />
+            ) : week.length ? (
               <ul className="rows">
                 {week.slice(0, WEEK_LIMIT).map((item) => (
                   <AgendaRow key={`${item.source}-${item.id}`} item={item} today={today} compact />
@@ -233,6 +259,7 @@ export function OverviewPage() {
             ) : null}
           </section>
 
+          {tracker.isError && !tracker.data ? <LoadError error={tracker.error} onRetry={tracker.refetch} /> : null}
           {tracker.data && tracker.data.open_total > 0 ? (
             <section aria-label="Your pipeline">
               <h2>Your pipeline</h2>
@@ -258,7 +285,9 @@ export function OverviewPage() {
                 </Link>
               ) : null}
             </div>
-            {!matches.isPending && !fresh.length ? (
+            {matches.isPending ? <Placeholder label="Loading matches" /> : null}
+            {matches.isError && !matches.data ? <LoadError error={matches.error} onRetry={matches.refetch} /> : null}
+            {matches.data && !fresh.length ? (
               <p className="muted today-none">
                 {matchTotal ? "No strong or possible matches right now." : "No matches yet. They show up here once a source is on."}
               </p>
@@ -266,7 +295,7 @@ export function OverviewPage() {
             <ul className="rows">
               {fresh.map((p) => (
                 <li key={p.id}>
-                  <FitBadge score={p.score?.score} />
+                  <FitBadge score={p.score?.score} limited={isLimited(p)} />
                   <div className="grow">
                     <Link to={`/jobs/postings/${p.id}`} className="row-title">
                       {p.title}
@@ -297,7 +326,7 @@ export function OverviewPage() {
                             : "Nothing uses them until you say they're true"}
                       </div>
                     </div>
-                    <Link className="btn btn-secondary btn-sm" to="/vault/profile">
+                    <Link className="btn btn-secondary btn-sm" to={draftsTo}>
                       {drafts === 1 ? "Check it" : "Check them"}
                     </Link>
                   </li>

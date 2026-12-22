@@ -2,6 +2,8 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ConfirmIdentity } from "../../components/ConfirmIdentity";
+import { CopyButton } from "../../components/CopyButton";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
 import { Button, ConfirmRow, Field, Notice, RadioRows, SelectField, SettingRow } from "../../components/ui";
 import { ApiError, errorMessage } from "../../lib/api";
@@ -23,7 +25,8 @@ import {
   type Scope,
 } from "../../lib/apiAccess";
 import { useAuthStatus, useMe } from "../../lib/auth";
-import { formatAgo, formatDate } from "../../lib/tracker";
+import { formatAgo, formatDate, localDate } from "../../lib/tracker";
+import { useUnsaved } from "../../lib/unsaved";
 import { SettingsLayout } from "./SettingsLayout";
 
 export function ApiAccessPage() {
@@ -95,7 +98,10 @@ function CreateKey({ onCreated }: { onCreated: (k: CreatedApiKey) => void }) {
           status={status.data}
           action="create an API key"
           returnTo="/settings/api"
-          onConfirmed={() => void run()}
+          onConfirmed={() => {
+            setConfirming(false);
+            void run();
+          }}
           onCancel={() => setConfirming(false)}
         />
       ) : null}
@@ -141,25 +147,10 @@ function LevelPicker({
   );
 }
 
-function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className="link-btn"
-      onClick={async () => {
-        await navigator.clipboard?.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      }}
-    >
-      {copied ? "Copied" : label}
-    </button>
-  );
-}
-
 function NewKey({ created, onDone }: { created: CreatedApiKey; onDone: () => void }) {
   const url = mcpUrl();
+  // The key is shown once, so leaving before it's copied would lose it.
+  const { release } = useUnsaved(true);
   const parts = [
     { label: "Server address (MCP)", text: url },
     ...connectionSnippets(url, created.token),
@@ -172,7 +163,9 @@ function NewKey({ created, onDone }: { created: CreatedApiKey; onDone: () => voi
       <div>
         <div className="row-between">
           <h3>API key</h3>
-          <CopyButton text={created.token} label="Copy key" />
+          <CopyButton text={created.token} label="Copy key" variant="ghost">
+            Copy key
+          </CopyButton>
         </div>
         <code className="secret" aria-label="API key">
           {created.token}
@@ -182,7 +175,7 @@ function NewKey({ created, onDone }: { created: CreatedApiKey; onDone: () => voi
         <div key={p.label}>
           <div className="row-between">
             <h3>{p.label}</h3>
-            <CopyButton text={p.text} />
+            <CopyButton text={p.text} label={`Copy ${p.label}`} variant="ghost" />
           </div>
           <code className="secret">{p.text}</code>
         </div>
@@ -192,7 +185,14 @@ function NewKey({ created, onDone }: { created: CreatedApiKey; onDone: () => voi
         or one that reaches the server over a VPN such as Tailscale.
       </p>
       <div>
-        <Button onClick={onDone}>Done</Button>
+        <Button
+          onClick={() => {
+            release();
+            onDone();
+          }}
+        >
+          Done
+        </Button>
       </div>
     </SettingRow>
   );
@@ -248,7 +248,10 @@ function EditAccess({ k, onDone }: { k: ApiKey; onDone: () => void }) {
           status={status.data}
           action="change what this key may do"
           returnTo="/settings/api"
-          onConfirmed={() => void run()}
+          onConfirmed={() => {
+            setConfirming(false);
+            void run();
+          }}
           onCancel={() => setConfirming(false)}
         />
       ) : null}
@@ -259,7 +262,7 @@ function EditAccess({ k, onDone }: { k: ApiKey; onDone: () => void }) {
 function keyDates(k: ApiKey): string {
   const used = k.last_used_at ? `last used ${formatAgo(k.last_used_at)}` : "never used";
   const ends = k.expires_at
-    ? `${k.expired ? "expired" : "expires"} ${formatDate(k.expires_at.slice(0, 10))}`
+    ? `${k.expired ? "expired" : "expires"} ${formatDate(localDate(k.expires_at))}`
     : "never expires";
   return `Made ${formatAgo(k.created_at)}, ${used}, ${ends}`;
 }
@@ -323,7 +326,8 @@ function Keys() {
       title="Your keys"
       hint="Revoking a key stops it at once. Changes it already proposed stay in the Assistant for you to decide."
     >
-      {keys.isError ? <Notice>{errorMessage(keys.error)}</Notice> : null}
+      {keys.isError && !keys.data ? <LoadError error={keys.error} onRetry={keys.refetch} /> : null}
+      <StaleNotice query={keys} />
       {keys.data?.length === 0 ? <p className="muted">No keys yet.</p> : null}
       {keys.data?.length ? (
         <ul className="rows top" aria-label="API keys">

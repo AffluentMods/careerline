@@ -93,7 +93,9 @@ describe("helpers", () => {
       webhook_kind: "discord" as const,
     };
     expect(toInput(form, {})).not.toHaveProperty("ntfy_url");
-    expect(toInput(form, { ntfy_token: "" })).toMatchObject({ ntfy_token: "" });
+    // An empty box keeps the saved one; only "Remove" clears it.
+    expect(toInput(form, { ntfy_token: "" })).not.toHaveProperty("ntfy_token");
+    expect(toInput(form, {}, ["ntfy_token"])).toMatchObject({ ntfy_token: "" });
     expect(toInput(form, { ntfy_url: " https://ntfy.sh/x " })).toMatchObject({ ntfy_url: "https://ntfy.sh/x" });
   });
 

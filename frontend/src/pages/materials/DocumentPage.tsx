@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { CheckIcon, FlagIcon } from "../../components/icons";
+import { AiError } from "../../components/AiError";
+import { CheckIcon, FlagIcon, PlusIcon } from "../../components/icons";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu, type MenuItem } from "../../components/Menu";
 import { PageHead } from "../../components/PageHead";
 import {
@@ -13,74 +15,120 @@ import {
   SlideDrawer,
   TextAreaField,
 } from "../../components/ui";
+import { useAiSettings } from "../../lib/ai";
 import { errorMessage } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import {
-  docItems,
+  docRows,
+  documentTitle,
   exportUrl,
+  headingText,
   isResume,
+  materialsKeys,
+  needsCheck,
+  shownRows,
   useAtsCheck,
   useDiff,
   useDocument,
+  useExport,
   useMaterialsMutations,
   type AtsCheck,
   type DocDetail,
-  type DocItem,
+  type DocRow,
+  type ItemAction,
   type LetterContent,
   type ResumeEntry,
   type Review,
 } from "../../lib/materials";
-import { useWide } from "../../lib/useWide";
+import { useUndo } from "../../lib/undo";
+import { useLeave } from "../../lib/unsaved";
+import { usePhone, useWide } from "../../lib/useWide";
 import { useProfile } from "../../lib/vault";
+import { AddDrawer } from "./AddDrawer";
+import { RenameDrawer } from "./RenameDrawer";
 
 const BACK = { to: "/materials", label: "Back to materials" };
 type Format = "pdf" | "docx";
+
+/** Rows of a document share their ids with vault facts, so what's being removed is kept apart. */
+const undoId = (docId: string, rowId: string) => `${docId}:${rowId}`;
 
 export function DocumentPage() {
   const { id = "" } = useParams();
   const doc = useDocument(id);
   if (doc.isPending) return <FullPageLoader />;
-  if (doc.isError) {
+  if (!doc.data) {
     return (
       <div className="page">
         <PageHead back={BACK} title="Document" />
-        <Notice>{errorMessage(doc.error)}</Notice>
+        <LoadError error={doc.error} onRetry={doc.refetch} />
       </div>
     );
   }
-  return <DocumentView key={id} doc={doc.data} />;
+  return <DocumentView key={id} doc={doc.data} notice={<StaleNotice query={doc} />} />;
 }
 
-export function documentTitle(doc: Pick<DocDetail, "kind" | "is_master" | "target_title" | "title">): string {
-  if (doc.is_master) return "Master resume";
-  if (!doc.target_title) return doc.title;
-  return `${doc.kind === "resume" ? "Resume" : "Cover letter"} for ${doc.target_title}`;
-}
-
-function DocumentView({ doc }: { doc: DocDetail }) {
+function DocumentView({ doc, notice }: { doc: DocDetail; notice: ReactNode }) {
   const m = useMaterialsMutations();
   const navigate = useNavigate();
   const wide = useWide();
+  const phone = usePhone();
+  const undo = useUndo();
+  const file = useExport();
+  const leave = useLeave();
   const [picked, setPicked] = useState<string | null>(null);
   const [comparing, setComparing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const items = docItems(doc);
-  const flagged = items.filter((i) => i.status === "flagged").length;
-  const chosen = items.find((i) => i.id === picked);
-  const shown = chosen ?? items.find((i) => i.status === "flagged") ?? items[0];
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+
+  const isGone = (rowId: string) => undo.isGone(undoId(doc.id, rowId));
+  const rows = docRows(doc).filter((r) => !isGone(r.id) && !(r.parent && isGone(r.parent)));
+  const onPage = shownRows(rows);
+  const toCheck = onPage.filter(needsCheck);
+  const blocked = toCheck.length > 0;
+  const chosen = rows.find((r) => r.id === picked);
+  const shown = chosen ?? toCheck[0] ?? rows[0];
+  // Another line opens in the same place, so an edit that isn't saved gets asked about first.
+  const pick = (id: string) => (id === shown?.id ? setPicked(id) : leave(() => setPicked(id)));
+
+  function removeRow(row: DocRow) {
+    setPicked(null);
+    undo.remove({
+      id: undoId(doc.id, row.id),
+      text: row.what === "line" ? "Line removed." : "Removed from this document.",
+      path: `/materials/documents/${doc.id}/items/${encodeURIComponent(row.id)}`,
+      body: { action: "remove", text: "" },
+      refresh: [materialsKeys.all],
+    });
+  }
+
+  function download(e: MouseEvent) {
+    // Opening it in a new tab still works the usual way.
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    void file.start(doc.id, "pdf");
+  }
 
   const save = (format: Format) => m.attach.mutate({ id: doc.id, format });
+  const compare = isResume(doc) && !doc.is_master;
   const more: MenuItem[] = [
-    ...(flagged ? [] : [{ label: "Download Word", href: exportUrl(doc.id, "docx"), download: true }]),
-    ...(doc.application_id && !flagged
+    ...(blocked ? [] : [{ label: "Download Word", onSelect: () => void file.start(doc.id, "docx") }]),
+    ...(doc.application_id && !blocked
       ? [
           { label: "Save PDF to the application", onSelect: () => save("pdf") },
           { label: "Save Word file to the application", onSelect: () => save("docx") },
         ]
       : []),
+    ...(compare && phone ? [{ label: "Compare with master", onSelect: () => setComparing(true) }] : []),
     ...(doc.application_id ? [{ label: "Open the application", to: `/tracker/applications/${doc.application_id}` }] : []),
     ...(doc.posting_id ? [{ label: "Open the job posting", to: `/jobs/postings/${doc.posting_id}` }] : []),
+    { label: "Rename", onSelect: () => setRenaming(true) },
     { label: "Delete", danger: true, onSelect: () => setDeleting(true) },
   ];
+  const panel = (row: DocRow) => (
+    <RowPanel key={row.id} doc={doc} row={row} onEdit={() => setPicked(row.id)} onRemove={() => removeRow(row)} />
+  );
 
   return (
     <div className="page">
@@ -88,20 +136,31 @@ function DocumentView({ doc }: { doc: DocDetail }) {
         <PageHead
           back={BACK}
           title={documentTitle(doc)}
-          sub={doc.is_master ? null : doc.target_company}
+          sub={
+            [doc.is_master ? "" : doc.target_company, doc.version_label ? `version ${doc.version_label}` : ""]
+              .filter(Boolean)
+              .join(", ") || null
+          }
           actions={
             <>
-              {isResume(doc) && !doc.is_master ? (
+              {compare && !phone ? (
                 <Button variant="ghost" onClick={() => setComparing(true)}>
                   Compare with master
                 </Button>
               ) : null}
-              {flagged ? (
+              {blocked ? (
                 <Button disabled title="Check the marked lines first">
                   Download PDF
                 </Button>
               ) : (
-                <a className="btn btn-primary" href={exportUrl(doc.id, "pdf")} download>
+                <a
+                  className="btn btn-primary"
+                  href={exportUrl(doc.id, "pdf")}
+                  download
+                  aria-disabled={file.busy || undefined}
+                  onClick={download}
+                >
+                  {file.busy ? <span className="spinner" aria-hidden="true" /> : null}
                   Download PDF
                 </a>
               )}
@@ -109,19 +168,19 @@ function DocumentView({ doc }: { doc: DocDetail }) {
             </>
           }
         />
+        {notice}
         {deleting ? (
           <ConfirmRow
             action="Delete"
             busy={m.remove.isPending}
-            onConfirm={async () => {
-              await m.remove.mutateAsync(doc.id);
-              navigate("/materials");
-            }}
+            onConfirm={() => m.remove.mutate(doc.id, { onSuccess: () => navigate("/materials") })}
             onCancel={() => setDeleting(false)}
           >
             Delete this document? Files you already saved to an application stay there.
           </ConfirmRow>
         ) : null}
+        {m.remove.error ? <Notice>{errorMessage(m.remove.error)}</Notice> : null}
+        {file.error ? <Notice>{errorMessage(file.error)}</Notice> : null}
         {m.attach.data ? (
           <Notice tone="success">
             Saved as {m.attach.data.filename} on the{" "}
@@ -129,14 +188,22 @@ function DocumentView({ doc }: { doc: DocDetail }) {
           </Notice>
         ) : null}
         {m.attach.error ? <Notice>{errorMessage(m.attach.error)}</Notice> : null}
-        {doc.stale ? (
+        {onPage.some((r) => r.stale) ? (
+          <Notice tone="info">Your vault changed after this was made. The marked lines need another look.</Notice>
+        ) : doc.stale && !doc.stale_count ? (
           <Notice tone="info">Your vault changed after this was made. Write a new one to include the changes.</Notice>
         ) : null}
       </div>
 
       <div className="split doc-split">
         <div className="paper-desk">
-          <Paper doc={doc} selected={wide ? shown?.id : picked} onSelect={setPicked} />
+          <Paper doc={doc} rows={rows} selected={wide ? shown?.id : picked} onSelect={pick} />
+          <div className="paper-add">
+            <Button variant="secondary" size="sm" onClick={() => setAdding(true)}>
+              <PlusIcon />
+              {isResume(doc) ? "Add to this resume" : "Add a paragraph"}
+            </Button>
+          </div>
           <p className="muted small paper-note">
             {doc.method === "ai" ? `Written by ${doc.model}` : "Built straight from your vault"}.
             {doc.kind === "cover_letter" ? " The date, greeting and sign-off are added when you download it." : ""}
@@ -146,19 +213,26 @@ function DocumentView({ doc }: { doc: DocDetail }) {
           {wide && shown ? (
             <section aria-label="Selected line">
               <h2 className="next-lead">Selected line</h2>
-              <Line key={shown.id} doc={doc} item={shown} />
+              {panel(shown)}
             </section>
           ) : null}
-          <BeforeYouSend doc={doc} lines={items.length} flagged={flagged} onShowFlagged={setPicked} items={items} />
+          <BeforeYouSend
+            doc={doc}
+            lines={onPage.filter((r) => r.what === "line").length}
+            toCheck={toCheck}
+            onShow={pick}
+          />
         </aside>
       </div>
 
       <SlideDrawer open={!wide && Boolean(chosen)} title="Selected line" onClose={() => setPicked(null)}>
-        {chosen ? <Line key={chosen.id} doc={doc} item={chosen} /> : null}
+        {chosen ? panel(chosen) : null}
       </SlideDrawer>
       <SlideDrawer open={comparing} wide title="Compared with your master resume" onClose={() => setComparing(false)}>
         <Compare doc={doc} />
       </SlideDrawer>
+      <AddDrawer doc={doc} open={adding} onClose={() => setAdding(false)} />
+      <RenameDrawer doc={{ id: doc.id, title: doc.title }} open={renaming} onClose={() => setRenaming(false)} />
     </div>
   );
 }
@@ -167,24 +241,39 @@ function DocumentView({ doc }: { doc: DocDetail }) {
 
 interface PaperProps {
   doc: DocDetail;
+  rows: DocRow[];
   selected: string | null | undefined;
   onSelect: (id: string) => void;
 }
 
-function Paper({ doc, selected, onSelect }: PaperProps) {
+type Pick = (id: string | undefined, content: ReactNode) => ReactNode;
+
+function Paper({ doc, rows, selected, onSelect }: PaperProps) {
   const profile = useProfile();
   const p = profile.data;
-  const line = (item: DocItem) => (
-    <button
-      type="button"
-      className={`paper-line${item.status === "flagged" ? " is-flagged" : ""}`}
-      aria-pressed={selected === item.id}
-      onClick={() => onSelect(item.id)}
-    >
-      {item.text}
-      {item.status === "flagged" ? <span className="sr-only"> (needs a check)</span> : null}
-    </button>
-  );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  /** Something on the page that can be picked. Nothing at all while its removal can still be undone. */
+  const pick: Pick = (id, content) => {
+    if (!id) return content;
+    const row = byId.get(id);
+    if (!row) return null;
+    const check = needsCheck(row) && !row.hidden;
+    return (
+      <button
+        type="button"
+        className={`paper-line${check ? " is-flagged" : ""}${row.hidden ? " is-hidden" : ""}`}
+        aria-pressed={selected === id}
+        onClick={() => onSelect(id)}
+      >
+        {content}
+        {row.hidden ? (
+          <span className="paper-tag">Hidden</span>
+        ) : check ? (
+          <span className="sr-only"> (needs a check)</span>
+        ) : null}
+      </button>
+    );
+  };
   return (
     <article className="paper" aria-label="Preview">
       <header>
@@ -192,11 +281,11 @@ function Paper({ doc, selected, onSelect }: PaperProps) {
         <p>{[p?.location_text, p?.email, p?.phone].filter(Boolean).join(", ")}</p>
       </header>
       {isResume(doc) ? (
-        <ResumeSheet doc={doc} line={line} />
+        <ResumeSheet doc={doc} pick={pick} has={(id) => !id || byId.has(id)} />
       ) : (
         (doc.content as LetterContent).paragraphs.map((item) => (
           <div key={item.id} className="paper-par">
-            {line(item)}
+            {pick(item.id, item.text)}
           </div>
         ))
       )}
@@ -204,56 +293,60 @@ function Paper({ doc, selected, onSelect }: PaperProps) {
   );
 }
 
-function ResumeSheet({ doc, line }: { doc: DocDetail; line: (item: DocItem) => ReactNode }) {
+function ResumeSheet({ doc, pick, has }: { doc: DocDetail; pick: Pick; has: (id: string | undefined) => boolean }) {
   if (!isResume(doc)) return null;
   const c = doc.content;
-  const entry = (e: ResumeEntry, name: string) => (
-    <div key={e.fact_id} className="paper-entry">
-      <div className="paper-entry-head">
-        <strong>{name}</strong>
-        <span>{e.dates.replace(/ [\u2013\u2014] /g, " to ")}</span>
+  const kept = <T extends { id?: string }>(list: T[]) => list.filter((x) => has(x.id));
+  const entry = (e: ResumeEntry) => {
+    const bullets = kept(e.bullets);
+    return (
+      <div key={e.fact_id} className="paper-entry">
+        {pick(
+          e.id,
+          <span className="paper-entry-head">
+            <strong>{headingText(e)}</strong>
+            <span>{e.dates.replace(/ [\u2013\u2014] /g, " to ")}</span>
+          </span>,
+        )}
+        {bullets.length ? (
+          <ul>
+            {bullets.map((b) => (
+              <li key={b.id}>{pick(b.id, b.text)}</li>
+            ))}
+          </ul>
+        ) : null}
       </div>
-      {e.bullets.length ? (
-        <ul>
-          {e.bullets.map((b) => (
-            <li key={b.id}>{line(b)}</li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
+    );
+  };
+  const experience = kept(c.experience);
+  const projects = kept(c.projects);
+  const skills = kept(c.skills);
   return (
     <>
-      {c.summary ? <Block title="Summary">{line(c.summary)}</Block> : null}
-      {c.experience.length ? (
-        <Block title="Experience">
-          {c.experience.map((e) => entry(e, [e.title, e.employer].filter(Boolean).join(", ")))}
-        </Block>
-      ) : null}
-      {c.projects.length ? (
-        <Block title="Projects">{c.projects.map((e) => entry(e, [e.name, e.role].filter(Boolean).join(", ")))}</Block>
-      ) : null}
-      {c.education.length ? (
-        <Block title="Education">
-          {c.education.map((e) => (
-            <p key={e.fact_id}>{e.text}</p>
-          ))}
-        </Block>
-      ) : null}
-      {c.certifications.length ? (
-        <Block title="Certifications">
-          {c.certifications.map((e) => (
-            <p key={e.fact_id}>{e.text}</p>
-          ))}
-        </Block>
-      ) : null}
-      {c.skills.length ? (
+      {c.summary && has(c.summary.id) ? <Block title="Summary">{pick(c.summary.id, c.summary.text)}</Block> : null}
+      {experience.length ? <Block title="Experience">{experience.map(entry)}</Block> : null}
+      {projects.length ? <Block title="Projects">{projects.map(entry)}</Block> : null}
+      {(["education", "certifications"] as const).map((section) =>
+        kept(c[section]).length ? (
+          <Block key={section} title={section === "education" ? "Education" : "Certifications"}>
+            {kept(c[section]).map((e) => (
+              <div key={e.fact_id}>{pick(e.id, e.text)}</div>
+            ))}
+          </Block>
+        ) : null,
+      )}
+      {skills.length ? (
         <Block title="Skills">
-          {c.skills.map((g) => (
-            <p key={g.category}>
-              {g.category ? <strong>{g.category}: </strong> : null}
-              {g.names.join(", ")}
-            </p>
+          {skills.map((g) => (
+            <div key={g.id ?? g.category}>
+              {pick(
+                g.id,
+                <>
+                  {g.category ? <strong>{g.category}: </strong> : null}
+                  {g.names.join(", ")}
+                </>,
+              )}
+            </div>
           ))}
         </Block>
       ) : null}
@@ -272,20 +365,42 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 
 // --- one line and the facts behind it ------------------------------------------------------------
 
-function Line({ doc, item }: { doc: DocDetail; item: DocItem }) {
+function RowPanel({
+  doc,
+  row,
+  onEdit,
+  onRemove,
+}: {
+  doc: DocDetail;
+  row: DocRow;
+  /** Keeps this line in view while it's being changed. */
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
   const m = useMaterialsMutations();
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(item.text);
-  const patch = async (action: "approve" | "edit" | "remove") => {
+  const draft = useDraft(`doc-${doc.id}-${row.id}`, row.text);
+  const [editing, setEditing] = useState(draft.restored && row.what === "line");
+  const target = { docId: doc.id, itemId: row.id };
+  const item = row.item;
+  const thing = row.what === "line" ? "line" : row.what === "skills" ? "group" : "heading";
+
+  async function saveText() {
     try {
-      await m.patchItem.mutateAsync({ docId: doc.id, itemId: item.id, action, text });
+      await m.patchItem.mutateAsync({ ...target, action: "edit", text: draft.value });
+      draft.done();
       setEditing(false);
     } catch {
       // shown below
     }
+  }
+  const act = (action: ItemAction) => m.patchItem.mutate({ ...target, action });
+  const busy = (action: ItemAction) => m.patchItem.isPending && m.patchItem.variables?.action === action;
+  const move = (direction: "up" | "down") => {
+    onEdit();
+    m.moveItem.mutate({ ...target, direction });
   };
-  const busy = (action: string) => m.patchItem.isPending && m.patchItem.variables?.action === action;
-  const facts = item.fact_ids.length;
+  const moving = (way: "up" | "down") => m.moveItem.isPending && m.moveItem.variables?.direction === way;
+  const error = m.patchItem.error ?? m.moveItem.error;
 
   return (
     <div className="stack-sm doc-line">
@@ -295,19 +410,19 @@ function Line({ doc, item }: { doc: DocDetail; item: DocItem }) {
             label="Edit line"
             rows={4}
             maxLength={2000}
-            value={text}
+            value={draft.value}
             hint="It's checked against your vault again when you save."
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => draft.set(e.target.value)}
           />
           <div className="row">
-            <Button size="sm" busy={busy("edit")} disabled={!text.trim()} onClick={() => void patch("edit")}>
+            <Button size="sm" busy={busy("edit")} disabled={!draft.value.trim()} onClick={() => void saveText()}>
               Save line
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => {
-                setText(item.text);
+                draft.reset();
                 setEditing(false);
               }}
             >
@@ -316,24 +431,24 @@ function Line({ doc, item }: { doc: DocDetail; item: DocItem }) {
           </div>
         </>
       ) : (
-        <p>{item.text}</p>
+        <p>{row.text}</p>
       )}
 
-      {item.status === "flagged" ? (
+      {needsCheck(row) ? (
         <div className="ask">
           <p className="line-state">
             <FlagIcon />
-            Not backed by your vault
+            {row.stale ? "Your vault changed since" : "Not backed by your vault"}
           </p>
-          {item.reason ? <p className="small">{item.reason}</p> : null}
+          {item?.reason ? <p className="small">{item.reason}</p> : null}
         </div>
-      ) : (
+      ) : item ? (
         <div className="next">
           <p className="line-state">
             <CheckIcon />
             {item.status === "approved"
               ? "Approved by you"
-              : `Backed by ${facts} vault fact${facts === 1 ? "" : "s"}`}
+              : `Backed by ${item.fact_ids.length} vault fact${item.fact_ids.length === 1 ? "" : "s"}`}
           </p>
           {item.fact_ids.map((id) => (
             <p key={id} className="small">
@@ -341,24 +456,59 @@ function Line({ doc, item }: { doc: DocDetail; item: DocItem }) {
             </p>
           ))}
         </div>
+      ) : (
+        <p className="muted small">
+          This comes straight from your vault. To change the words, <Link to={`/vault/${row.section}`}>edit it there</Link>.
+        </p>
       )}
+      {row.hidden ? <p className="muted small">Hidden: it stays here but isn&apos;t in the file.</p> : null}
 
       {editing ? null : (
-        <div className="row">
-          {item.status === "flagged" ? (
-            <Button size="sm" busy={busy("approve")} onClick={() => void patch("approve")}>
-              It&apos;s true, keep it
+        <>
+          <div className="row">
+            {needsCheck(row) ? (
+              <Button size="sm" busy={busy("approve")} onClick={() => act("approve")}>
+                {item ? <>It&apos;s true, keep it</> : "Update from your vault"}
+              </Button>
+            ) : null}
+            {item ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onEdit();
+                  setEditing(true);
+                }}
+              >
+                Edit line
+              </Button>
+            ) : null}
+            {row.hidden ? (
+              <Button variant="secondary" size="sm" busy={busy("restore")} onClick={() => act("restore")}>
+                Show in the file
+              </Button>
+            ) : (
+              <Button variant="ghost" size="sm" busy={busy("hide")} onClick={() => act("hide")}>
+                Hide {thing}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={onRemove}>
+              Remove {thing}
             </Button>
+          </div>
+          {row.canMove && !(row.first && row.last) ? (
+            <div className="row">
+              <Button variant="ghost" size="sm" busy={moving("up")} disabled={row.first} onClick={() => move("up")}>
+                Move up
+              </Button>
+              <Button variant="ghost" size="sm" busy={moving("down")} disabled={row.last} onClick={() => move("down")}>
+                Move down
+              </Button>
+            </div>
           ) : null}
-          <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
-            Edit line
-          </Button>
-          <Button variant="ghost" size="sm" busy={busy("remove")} onClick={() => void patch("remove")}>
-            Remove line
-          </Button>
-        </div>
+        </>
       )}
-      {m.patchItem.error ? <Notice>{errorMessage(m.patchItem.error)}</Notice> : null}
+      {error ? <Notice>{errorMessage(error)}</Notice> : null}
     </div>
   );
 }
@@ -368,17 +518,19 @@ function Line({ doc, item }: { doc: DocDetail; item: DocItem }) {
 function BeforeYouSend({
   doc,
   lines,
-  flagged,
-  items,
-  onShowFlagged,
+  toCheck,
+  onShow,
 }: {
   doc: DocDetail;
   lines: number;
-  flagged: number;
-  items: DocItem[];
-  onShowFlagged: (id: string) => void;
+  toCheck: DocRow[];
+  onShow: (id: string) => void;
 }) {
   const m = useMaterialsMutations();
+  const ai = useAiSettings();
+  const aiOff = ai.data?.provider === "none";
+  const flagged = toCheck.filter((r) => r.flagged && !r.stale).length;
+  const stale = toCheck.length - flagged;
   const [format, setFormat] = useState<Format | null>(null);
   const check = useAtsCheck(doc.id, format ?? "pdf", format !== null);
   const review = doc.content.review;
@@ -391,23 +543,24 @@ function BeforeYouSend({
       <h2>Before you send it</h2>
       <ul className="rows">
         <li>
-          <DoneMark done={!flagged} />
+          <DoneMark done={!toCheck.length} />
           <div className="grow">
             <div className="row-title">Fact check</div>
             <div className="muted small">
-              {flagged
-                ? `${flagged} of ${lines} lines ${flagged === 1 ? "isn't" : "aren't"} backed yet`
+              {toCheck.length
+                ? [
+                    flagged ? `${flagged} of ${lines} lines ${flagged === 1 ? "isn't" : "aren't"} backed yet` : "",
+                    stale ? `${stale} changed in your vault` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")
                 : lines === 1
                   ? "The line is backed"
                   : `All ${lines} lines are backed`}
             </div>
           </div>
-          {flagged ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onShowFlagged(items.find((i) => i.status === "flagged")!.id)}
-            >
+          {toCheck[0] ? (
+            <Button variant="secondary" size="sm" onClick={() => onShow(toCheck[0]!.id)}>
               Show
             </Button>
           ) : null}
@@ -435,7 +588,7 @@ function BeforeYouSend({
         {check.isError || check.data ? (
           <li>
             <div className="grow stack-sm">
-              {check.isError ? <Notice>{errorMessage(check.error)}</Notice> : null}
+              {check.isError ? <LoadError error={check.error} onRetry={check.refetch} /> : null}
               {check.data ? <AtsResult result={check.data} /> : null}
               <button
                 type="button"
@@ -453,24 +606,34 @@ function BeforeYouSend({
             <div className="grow">
               <div className="row-title">Second opinion</div>
               <div className="muted small">
-                {reviewed ? reviewSentence(review!) : "An AI reads it like a recruiter and tightens weak lines"}
+                {reviewed
+                  ? reviewSentence(review!)
+                  : aiOff
+                    ? "Needs AI, which is off. It reads this like a recruiter and tightens weak lines."
+                    : "An AI reads it like a recruiter and tightens weak lines"}
               </div>
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              aria-label={reviewed ? "Review again" : "Get a second opinion"}
-              busy={m.review.isPending}
-              onClick={() => m.review.mutate(doc.id)}
-            >
-              {reviewed ? "Again" : "Get"}
-            </Button>
+            {aiOff ? (
+              <Link className="btn btn-secondary btn-sm" to="/settings/ai" aria-label="Set up AI">
+                Set up
+              </Link>
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-label={reviewed ? "Review again" : "Get a second opinion"}
+                busy={m.review.isPending}
+                onClick={() => m.review.mutate(doc.id)}
+              >
+                {reviewed ? "Again" : "Get"}
+              </Button>
+            )}
           </li>
         ) : null}
         {hasJob && (review || m.review.error) ? (
           <li>
             <div className="grow stack-sm">
-              {m.review.error ? <Notice>{errorMessage(m.review.error)}</Notice> : null}
+              {m.review.error ? <AiError error={m.review.error} /> : null}
               {review ? <ReviewResult review={review} /> : null}
             </div>
           </li>
@@ -581,7 +744,7 @@ function AtsResult({ result: r }: { result: AtsCheck }) {
 function Compare({ doc }: { doc: DocDetail }) {
   const diff = useDiff(doc.id, true);
   if (diff.isPending) return <FullPageLoader />;
-  if (diff.isError) return <Notice>{errorMessage(diff.error)}</Notice>;
+  if (!diff.data) return <LoadError error={diff.error} onRetry={diff.refetch} />;
   const { added, removed, ops } = diff.data;
   return (
     <>

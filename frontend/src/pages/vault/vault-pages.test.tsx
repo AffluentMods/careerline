@@ -9,7 +9,8 @@ import type { Entry, EntryInput, Profile, VaultSummary } from "../../lib/vault";
 import { EntryForm, StateBadge } from "./entries";
 import { liveSelection, reviewOrder, usefulSuggestions } from "./imports";
 import { parseTags } from "./StoriesTab";
-import { sectionOf, skillsByLevel, vaultSentence } from "./VaultPage";
+import { sectionOf } from "../../lib/vault";
+import { skillsByLevel, vaultSentence } from "./VaultPage";
 
 function entry(id: string, over: Partial<Entry> = {}): Entry {
   return {
@@ -83,7 +84,7 @@ describe("stories", () => {
 describe("EntryForm", () => {
   it("submits a verified role with only the fields filled in", async () => {
     const onSubmit = vi.fn<(input: EntryInput) => Promise<void>>().mockResolvedValue();
-    wrap(<EntryForm kind="role" entries={[]} submitLabel="Add role" onSubmit={onSubmit} onCancel={noop} />);
+    wrap(<EntryForm kind="role" entries={[]} submitLabel="Add role" onSubmit={onSubmit} onSaved={noop} onCancel={noop} />);
     await userEvent.type(screen.getByLabelText("Official job title"), "Security Analyst");
     await userEvent.type(screen.getByLabelText("Employer (optional)"), "Northwind Tools");
     await userEvent.type(screen.getByLabelText("Start (optional)"), "2021-03");
@@ -101,7 +102,7 @@ describe("EntryForm", () => {
   it("requires a parent role for a responsibility and can save it as a draft", async () => {
     const onSubmit = vi.fn<(input: EntryInput) => Promise<void>>().mockResolvedValue();
     const role = entry("r1", { kind: "role", data: { title: "Analyst", employer: "Northwind" }, verified: true });
-    wrap(<EntryForm kind="responsibility" entries={[role]} submitLabel="Add" onSubmit={onSubmit} onCancel={noop} />);
+    wrap(<EntryForm kind="responsibility" entries={[role]} submitLabel="Add" onSubmit={onSubmit} onSaved={noop} onCancel={noop} />);
     const parent = screen.getByLabelText("Belongs to");
     expect(parent).toBeRequired();
     await userEvent.selectOptions(parent, "r1");
@@ -121,7 +122,7 @@ describe("EntryForm", () => {
           { loc: ["body", "data", "url"], msg: "Value error, must be an https:// link" },
         ]),
       );
-    wrap(<EntryForm kind="link" entries={[]} submitLabel="Add link" onSubmit={onSubmit} onCancel={noop} />);
+    wrap(<EntryForm kind="link" entries={[]} submitLabel="Add link" onSubmit={onSubmit} onSaved={noop} onCancel={noop} />);
     await userEvent.type(screen.getByLabelText("Label"), "Site");
     await userEvent.type(screen.getByLabelText("URL"), "https://example.com");
     await userEvent.click(screen.getByRole("button", { name: "Add link" }));

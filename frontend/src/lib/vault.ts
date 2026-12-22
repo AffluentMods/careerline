@@ -409,6 +409,23 @@ export function draftClaim(e: Pick<Entry, "kind" | "data">, parent?: Pick<Entry,
   }
 }
 
+const SECTION_OF: Record<Kind, string> = {
+  role: "experience",
+  responsibility: "experience",
+  achievement: "experience",
+  project: "projects",
+  skill: "skills",
+  certification: "certifications",
+  education: "education",
+  link: "links",
+};
+
+/** The section of the vault a fact is shown in. A line belongs where its role, project or school is. */
+export function sectionOf(entry: Entry, entries: Entry[]): string {
+  const parent = entry.parent_id ? entries.find((e) => e.id === entry.parent_id) : undefined;
+  return SECTION_OF[parent?.kind ?? entry.kind];
+}
+
 export type EntryState = "verified" | "draft" | "blocked";
 
 /** Verified but unusable means a parent is still a draft. */
@@ -472,7 +489,12 @@ export function useImport(id: string) {
 /** Any vault change can affect counts, drafts, and import progress, so refresh it all. */
 function useInvalidateVault() {
   const qc = useQueryClient();
-  return () => qc.invalidateQueries({ queryKey: vaultKeys.all });
+  return () => {
+    // Documents and interview questions say which facts and stories they rest on.
+    void qc.invalidateQueries({ queryKey: ["materials"] });
+    void qc.invalidateQueries({ queryKey: ["interview"] });
+    return qc.invalidateQueries({ queryKey: vaultKeys.all });
+  };
 }
 
 export function useVaultMutations() {

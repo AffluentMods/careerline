@@ -2,6 +2,7 @@
 /** Follow-ups for quiet applications. Mirrors backend/careerline/tracker/followups.py. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
+import { localToday, useApplications } from "./tracker";
 
 export interface FollowUpItem {
   application_id: string;
@@ -30,6 +31,17 @@ export function useFollowUps(days = 10) {
     queryKey: followUpKeys.list(days),
     queryFn: () => api<FollowUpItem[]>(`/tracker/follow-ups?days=${days}`),
   });
+}
+
+/** Quiet applications, without those where something is already planned. */
+export function useQuiet() {
+  const list = useFollowUps();
+  const apps = useApplications();
+  const today = localToday();
+  const planned = new Set(
+    (apps.data ?? []).filter((a) => a.next_due && a.next_due.due_on >= today).map((a) => a.id),
+  );
+  return { ...list, data: list.data?.filter((q) => !planned.has(q.application_id)) };
 }
 
 export function draftFollowUp(id: string, method: "rules" | "ai"): Promise<FollowUpDraft> {

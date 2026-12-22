@@ -83,9 +83,13 @@ test("find, score, tailor, prepare, track, and measure a job search", async ({ p
   await page.goBack();
 
   // --- track it and move it along ----------------------------------------------------------------
-  await page.getByRole("button", { name: "Track this job" }).click();
+  await page.getByRole("button", { name: "I'm applying" }).click();
   await expect(page).toHaveURL(/\/tracker\/applications\//);
   await moveTo(page, "Applied");
+  // The resume written above is offered as what was sent, so a copy of it is kept.
+  const sent = page.getByRole("dialog", { name: "What did you send?" });
+  await expect(sent.getByRole("checkbox")).toBeChecked();
+  await sent.getByRole("button", { name: "Keep a copy and move" }).click();
   await expect(page.getByText(/Moved .Reporting Analyst. to Applied/)).toBeVisible();
   await moveTo(page, "Screening");
   const progress = page.getByRole("list", { name: "Application progress" });

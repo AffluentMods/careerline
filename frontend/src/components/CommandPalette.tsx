@@ -2,6 +2,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { useNavigate } from "react-router-dom";
 import { usePostings } from "../lib/discovery";
+import { useFocusTrap } from "../lib/focus";
 import { formatDue, localToday, STAGE_LABEL, useAgenda, useApplications, useContacts } from "../lib/tracker";
 import {
   BoardIcon,
@@ -70,7 +71,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 function CommandPaletteBody({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const onKeyDown = useFocusTrap(panel, onClose);
   const listRef = useRef<HTMLUListElement>(null);
   const navigate = useNavigate();
 
@@ -151,12 +153,6 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
     return results.slice(0, 24);
   }, [query, apps.data, postings.data, agenda.data, contacts.data]);
 
-  useEffect(() => {
-    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    inputRef.current?.focus();
-    return () => prev?.focus();
-  }, []);
-
   const safeIndex = Math.min(activeIndex, Math.max(0, matches.length - 1));
 
   useEffect(() => {
@@ -164,31 +160,31 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
   }, [safeIndex]);
 
   function go(item: PaletteItem) {
-    navigate(item.to);
     onClose();
+    navigate(item.to);
   }
 
   return (
     <div
       className="palette-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Search"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          onClose();
-        }
-      }}
+      role="presentation"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="palette">
+      <div
+        ref={panel}
+        className="palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search"
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+      >
         <div className="palette-input-row">
           <SearchIcon />
           <input
-            ref={inputRef}
+            data-autofocus
             type="text"
             className="palette-input"
             role="combobox"

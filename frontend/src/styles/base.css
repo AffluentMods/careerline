@@ -81,6 +81,10 @@ svg {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+/* These take the focus so screen readers start there. Nothing to act on, so no ring. */
+:is(h1, .confirm-row, .more-sheet, .palette, .dialog):focus {
+  outline: none;
+}
 
 /* ---- Small helpers --------------------------------------------------------- */
 .num {
@@ -147,7 +151,8 @@ svg {
 .skip-link:focus {
   top: 8px;
 }
-.phone-only {
+.phone-only,
+.btn.phone-only {
   display: none;
 }
 
@@ -573,6 +578,12 @@ legend {
 }
 .field-error {
   color: var(--danger);
+  font-size: 13.5px;
+  font-weight: 560;
+}
+:where(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
 }
 .check {
   display: flex;
@@ -1197,6 +1208,176 @@ details > summary {
   padding-top: 8px;
 }
 
+/* ---- Loading, not loading, and saving --------------------------------------------------------- */
+.load-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.load-failed > .grow {
+  flex-basis: 200px;
+}
+.page > .load-failed,
+.split-main > .load-failed {
+  margin-bottom: 18px;
+}
+.split-side > .load-failed {
+  margin: 12px 20px 12px var(--gutter);
+}
+.ruled > .load-failed {
+  margin-top: 14px;
+}
+.load-error {
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 26px 0;
+}
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 0;
+}
+.placeholder-row {
+  height: 16px;
+  max-width: 520px;
+  border-radius: 5px;
+  background: var(--surface-hover);
+  animation: wait 1.6s ease-in-out infinite;
+}
+.placeholder-row:nth-child(odd) {
+  max-width: 380px;
+}
+@keyframes wait {
+  50% {
+    opacity: 0.45;
+  }
+}
+/* Stays in view, so a long form can be saved from anywhere in it. */
+.save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 18px;
+  padding: 14px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.save-bar.is-dirty {
+  color: var(--warn);
+  font-weight: 620;
+}
+
+/* ---- One choice out of a few short words --------------------------------------------------------- */
+.seg-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 32px;
+}
+.seg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+/* A legend only lines up with its choices once it's floated out of the frame. */
+.seg-row > legend {
+  float: left;
+}
+.seg {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  flex: none;
+}
+.seg-opt {
+  position: relative;
+  cursor: pointer;
+}
+.seg-opt > span {
+  display: grid;
+  place-items: center;
+  min-width: 54px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 560;
+}
+.seg-opt:hover > span {
+  color: var(--text);
+}
+.seg-opt > input:checked + span {
+  background: var(--surface-hover);
+  color: var(--text);
+  font-weight: 640;
+}
+.seg-want > input:checked + span {
+  background: var(--accent-soft);
+  color: var(--ok);
+}
+.seg-hide > input:checked + span {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.seg-opt > input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ---- A question over the page ------------------------------------------------------------------------ */
+.dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(8 26 22 / 0.45);
+}
+.dialog {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px 26px;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-lg);
+}
+.dialog h2 {
+  font-size: 20px;
+}
+.dialog > .row {
+  margin-top: 10px;
+}
+
+/* The number is only a rough guess: an outline instead of a solid color. */
+.fit-limited {
+  background: transparent;
+  color: var(--text-muted);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.is-older {
+  opacity: 0.8;
+}
+.data-table .is-older td:first-child,
+.rows > .is-older {
+  padding-left: 28px;
+}
+
 @media (max-width: 1080px) {
   .split {
     grid-template-columns: minmax(0, 1fr);
@@ -1212,6 +1393,9 @@ details > summary {
 @media (max-width: 860px) {
   .phone-only {
     display: revert;
+  }
+  .btn.phone-only {
+    display: inline-flex;
   }
   .wide-only {
     display: none;
@@ -1363,5 +1547,54 @@ details > summary {
   }
   .spinner {
     animation-duration: 2s;
+  }
+  .placeholder-row {
+    animation: none;
+  }
+}
+@media (max-width: 860px) {
+  .save-bar {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+  .seg-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .seg-opt > span {
+    min-height: 38px;
+  }
+  .data-table .is-older td:first-child {
+    padding-left: 0;
+  }
+  .rows > .is-older {
+    padding-left: 16px;
+  }
+  /* A wide table as one block per row, each number with its name in front. */
+  .data-table.labeled thead {
+    display: none;
+  }
+  .data-table.labeled,
+  .data-table.labeled tbody,
+  .data-table.labeled :is(tr, th, td) {
+    display: block;
+  }
+  .data-table.labeled tr {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .data-table.labeled tbody :is(th, td) {
+    padding: 2px 0;
+    border: 0;
+  }
+  .data-table.labeled tbody th {
+    font-weight: 620;
+  }
+  .data-table.labeled td {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .data-table.labeled td::before {
+    content: attr(data-label);
+    color: var(--text-muted);
   }
 }

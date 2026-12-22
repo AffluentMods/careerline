@@ -10,6 +10,12 @@ export interface AiSettings {
   provider: AiProvider;
   base_url: string;
   has_api_key: boolean;
+  has_key?: boolean;
+  /** Dollars per million tokens, typed in by the user. */
+  price_input_per_mtok?: number | null;
+  price_output_per_mtok?: number | null;
+  /** False when the cost of the chosen models isn't known. */
+  price_known?: boolean;
   model_scoring: string;
   model_writing: string;
   model_chat: string;
@@ -32,6 +38,8 @@ export interface AiSettingsInput {
   redact_pii: boolean;
   auto_score: boolean;
   monthly_budget_cents: number | null;
+  price_input_per_mtok?: number | null;
+  price_output_per_mtok?: number | null;
 }
 
 export interface AiUsage {

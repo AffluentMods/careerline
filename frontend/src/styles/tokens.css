@@ -28,6 +28,9 @@
   --side-text: #e6f1ee;
   --side-muted: #a5c2bb;
   --side-accent: #43c7b4;
+  --side-warn: #f5bd4f;
+  /* Links on a message, which is dark on a light page and the other way around. */
+  --toast-link: #5eead4;
   --shadow: 0 1px 2px rgb(10 35 30 / 0.06);
   --shadow-lg: 0 18px 50px rgb(10 35 30 / 0.22);
 
@@ -76,6 +79,8 @@
   --side-text: #e6f1ee;
   --side-muted: #93aea7;
   --side-accent: #43c7b4;
+  --side-warn: #f5bd4f;
+  --toast-link: #095b53;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.35);
   --shadow-lg: 0 18px 50px rgb(0 0 0 / 0.55);
   color-scheme: dark;
@@ -112,6 +117,8 @@
     --side-text: #e6f1ee;
     --side-muted: #93aea7;
     --side-accent: #43c7b4;
+    --side-warn: #f5bd4f;
+    --toast-link: #095b53;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.35);
     --shadow-lg: 0 18px 50px rgb(0 0 0 / 0.55);
     color-scheme: dark;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { DraftNotice, SaveBar } from "../../components/FormExtras";
 import { CloseIcon, PlusIcon } from "../../components/icons";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Button, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
 import {
@@ -16,21 +18,22 @@ import {
   type SectorGuess,
   type WeightKey,
 } from "../../lib/discovery";
+import { useDraft } from "../../lib/drafts";
 import { SetupHead } from "./SetupHead";
 
 /** Jobs, Employers: how employer type and job details move the score, and your employer list. */
 export function EmployersTab() {
   const scoring = useScoring();
   if (scoring.isPending) return <FullPageLoader />;
-  if (scoring.isError) {
+  if (!scoring.data) {
     return (
       <div className="page">
         <SetupHead />
-        <Notice>{errorMessage(scoring.error)}</Notice>
+        <LoadError error={scoring.error} onRetry={scoring.refetch} />
       </div>
     );
   }
-  return <EmployersForm initial={scoring.data} live={scoring.data} />;
+  return <EmployersForm initial={scoring.data} notice={<StaleNotice query={scoring} />} />;
 }
 
 function WeightRow({
@@ -48,7 +51,8 @@ function WeightRow({
   fallback: number;
   onChange: (v: number) => void;
 }) {
-  const [text, setText] = useState(String(value));
+  // Half-typed numbers like "-" stay in the box until it's left.
+  const [text, setText] = useState<string | null>(null);
   const pct = Math.min(50, Math.round((Math.abs(value) / 20) * 50));
   const leftPct = value >= 0 ? 50 : 50 - pct;
 
@@ -70,36 +74,36 @@ function WeightRow({
       </div>
       <input
         className="weight-input num"
-          id={id}
-          type="text"
-          inputMode="numeric"
-          aria-describedby={`${id}-hint`}
-          value={text}
-          onChange={(e) => {
-            const raw = e.target.value.replace(/[^\d-]/g, "").slice(0, 3);
-            if (/^-?\d+$/.test(raw)) {
-              const n = Math.max(-30, Math.min(30, Number(raw)));
-              setText(String(n) === raw.replace(/^(-?)0+(?=\d)/, "$1") ? raw : String(n));
-              onChange(n);
-            } else {
-              setText(raw);
-            }
-          }}
-          onBlur={() => setText(String(value))}
+        id={id}
+        type="text"
+        inputMode="numeric"
+        aria-describedby={`${id}-hint`}
+        value={text ?? String(value)}
+        onChange={(e) => {
+          const raw = e.target.value.replace(/[^\d-]/g, "").slice(0, 3);
+          if (/^-?\d+$/.test(raw)) {
+            const n = Math.max(-30, Math.min(30, Number(raw)));
+            setText(String(n) === raw.replace(/^(-?)0+(?=\d)/, "$1") ? raw : String(n));
+            onChange(n);
+          } else {
+            setText(raw);
+          }
+        }}
+        onBlur={() => setText(null)}
       />
     </li>
   );
 }
 
-/** ``initial`` fills the form once; ``live`` is the latest saved state (for the notes). */
-function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
+type ListedEmployer = EmployerEntry & { id: number };
+
+function EmployersForm({ initial, notice }: { initial: Scoring; notice: ReactNode }) {
   const m = useDiscoveryMutations();
-  const [weights, setWeights] = useState(initial.weights);
-  const nextId = useRef(initial.employers.length);
-  const [employers, setEmployers] = useState<(EmployerEntry & { id: number })[]>(() =>
-    initial.employers.map((e, i) => ({ ...e, id: i })),
-  );
-  const [resets, setResets] = useState(0);
+  const draft = useDraft<{ weights: Scoring["weights"]; employers: ListedEmployer[] }>("scoring", {
+    weights: initial.weights,
+    employers: initial.employers.map((e, i) => ({ ...e, id: i })),
+  });
+  const { weights, employers } = draft.value;
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newSector, setNewSector] = useState<Sector | "">("");
@@ -108,11 +112,15 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
   const [check, setCheck] = useState("");
   const [guess, setGuess] = useState<(SectorGuess & { name: string }) | null>(null);
 
-  const changed = () => setSaved(false);
-  const setWeight = (k: WeightKey, v: number) => {
-    setWeights({ ...weights, [k]: v });
-    changed();
+  const setWeights = (next: Scoring["weights"]) => {
+    setSaved(false);
+    draft.set((now) => ({ ...now, weights: next }));
   };
+  const setEmployers = (next: ListedEmployer[]) => {
+    setSaved(false);
+    draft.set((now) => ({ ...now, employers: next }));
+  };
+  const setWeight = (k: WeightKey, v: number) => setWeights({ ...weights, [k]: v });
 
   async function add(e: FormEvent) {
     e.preventDefault();
@@ -130,12 +138,11 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
         sector = "private";
       }
     }
-    setEmployers([...employers, { name, sector, id: nextId.current++ }]);
+    setEmployers([...employers, { name, sector, id: Math.max(-1, ...employers.map((x) => x.id)) + 1 }]);
     setNewName("");
     setNewSector("");
     setAddError("");
     setAdding(false);
-    changed();
   }
 
   async function runCheck(e: FormEvent) {
@@ -156,7 +163,7 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
         .map((e) => ({ ...e, name: e.name.trim().replace(/\s+/g, " ") }))
         .filter((e) => e.name);
       await m.saveScoring.mutateAsync({ weights, employers: kept.map(({ name, sector }) => ({ name, sector })) });
-      setEmployers(kept);
+      draft.done();
       setSaved(true);
     } catch {
       // shown below
@@ -170,33 +177,26 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
       <SetupHead
         sub="Points added to each job's fit score. Every change is listed on the job."
         actions={
-          <>
-            {!atDefaults ? (
+          !atDefaults ? (
               <Button
                 variant="ghost"
                 onClick={() => {
                   setWeights({ ...initial.defaults });
-                  setResets(resets + 1);
-                  changed();
                 }}
               >
                 Reset to defaults
               </Button>
-            ) : null}
-            <Button busy={m.saveScoring.isPending} onClick={save}>
-              Save scoring
-            </Button>
-          </>
+          ) : undefined
         }
       />
-      {m.saveScoring.error ? <Notice>{errorMessage(m.saveScoring.error)}</Notice> : null}
-      {saved ? <Notice tone="success">Saved. Every job&apos;s score now uses these settings.</Notice> : null}
+      {notice}
+      <DraftNotice draft={draft} />
 
       <div className="with-side">
         <ul className="rows tight">
           {[...SECTORS, ...DETAIL_WEIGHTS].map((w) => (
             <WeightRow
-              key={`${w.value}-${resets}`}
+              key={w.value}
               id={`w-${w.value}`}
               label={w.label}
               hint={w.hint}
@@ -231,9 +231,9 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
           <section className="sec stack">
             <div>
               <h2>Your own list</h2>
-              <p className="muted small">Checked before the {live.builtin_count} employers CareerLine knows.</p>
+              <p className="muted small">Checked before the {initial.builtin_count} employers CareerLine knows.</p>
             </div>
-            {live.seeded && employers.length ? (
+            {initial.seeded && employers.length ? (
               <Notice tone="info">
                 This list starts from your preferred companies. Check each type, then save to keep it.
               </Notice>
@@ -248,7 +248,6 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
                       maxLength={200}
                       onChange={(ev) => {
                         setEmployers(employers.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)));
-                        changed();
                       }}
                     />
                     <select
@@ -258,7 +257,6 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
                         setEmployers(
                           employers.map((x, j) => (j === i ? { ...x, sector: ev.target.value as Sector } : x)),
                         );
-                        changed();
                       }}
                     >
                       {SECTORS.map((s) => (
@@ -274,7 +272,6 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
                       title="Remove"
                       onClick={() => {
                         setEmployers(employers.filter((_, j) => j !== i));
-                        changed();
                       }}
                     >
                       <CloseIcon />
@@ -329,6 +326,15 @@ function EmployersForm({ initial, live }: { initial: Scoring; live: Scoring }) {
           </section>
         </aside>
       </div>
+      {m.saveScoring.error ? <Notice>{errorMessage(m.saveScoring.error)}</Notice> : null}
+      <SaveBar
+        label="Save scoring"
+        dirty={draft.dirty}
+        busy={m.saveScoring.isPending}
+        saved={saved ? "Saved. Every job's score now uses these settings." : null}
+        onSave={() => void save()}
+        onDiscard={draft.reset}
+      />
     </div>
   );
 }

@@ -3,10 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
+import { CopyButton } from "../components/CopyButton";
+import { LoadError, Placeholder, StaleNotice } from "../components/Load";
 import { Button, Field, FullPageLoader, Notice, SettingRow } from "../components/ui";
-import { api, errorMessage, type MfaSetup, type SessionInfo } from "../lib/api";
-import { ssoErrorMessage, useAuthStatus, useMe, useRefreshAuth } from "../lib/auth";
-import { formatAgo, formatDate } from "../lib/tracker";
+import { api, errorMessage, fieldErrors, saveBlob, type MfaSetup, type SessionInfo } from "../lib/api";
+import { ssoErrorMessage, useAuthStatus, useForgetSession, useMe, useRefreshAuth } from "../lib/auth";
+import { formatAgo, formatDate, localDate } from "../lib/tracker";
+import { flushUndo } from "../lib/undo";
+import { useUnsaved } from "../lib/unsaved";
+import { Activity, DeleteAccount, Email } from "./settings/Account";
 import { SettingsLayout } from "./settings/SettingsLayout";
 
 export function SecurityPage() {
@@ -19,8 +24,11 @@ export function SecurityPage() {
       {params.get("sso_error") ? <Notice>{ssoErrorMessage(params.get("sso_error"))}</Notice> : null}
       <TwoStep />
       <SingleSignOn />
+      <Email />
       <Password />
       <Devices />
+      <Activity />
+      <DeleteAccount />
     </SettingsLayout>
   );
 }
@@ -31,6 +39,7 @@ type MfaStep = "idle" | "password" | "scan" | "codes";
 
 function TwoStep() {
   const me = useMe();
+  const status = useAuthStatus();
   const refresh = useRefreshAuth();
   const [step, setStep] = useState<MfaStep>("idle");
   const [password, setPassword] = useState("");
@@ -119,6 +128,7 @@ function TwoStep() {
   };
 
   if (me.isPending) return <FullPageLoader />;
+  if (!me.data) return <LoadError error={me.error} onRetry={me.refetch} />;
   return (
     <SettingRow title="Two-step sign-in" hint="A code from an authenticator app each time you sign in.">
       {error ? <Notice>{error}</Notice> : null}
@@ -132,6 +142,11 @@ function TwoStep() {
             await refresh();
           }}
         />
+      ) : !enabled && !me.data.has_password ? (
+        <p>
+          You sign in with {status.data?.sso.label ?? "single sign-on"}, which has its own two-step setting. Turn it on
+          there. To use two-step here, set a password below first.
+        </p>
       ) : !enabled && step === "idle" ? (
         <div className="next row-between">
           <div>
@@ -250,17 +265,9 @@ function TwoStep() {
 }
 
 function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
+  // They're shown once, so leaving the page before saving them asks first.
+  const { release } = useUnsaved(true);
   const text = `CareerLine recovery codes\nEach code works once.\n\n${codes.join("\n")}\n`;
-
-  function download() {
-    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "careerline-recovery-codes.txt";
-    a.click();
-    URL.revokeObjectURL(url);
-  }
 
   return (
     <div className="stack">
@@ -276,21 +283,21 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
         ))}
       </ul>
       <div className="row">
+        <CopyButton text={text} label="Copy recovery codes" size="md" />
         <Button
           variant="secondary"
-          onClick={() =>
-            void navigator.clipboard?.writeText(text).then(
-              () => setCopied(true),
-              () => setCopied(false),
-            )
-          }
+          onClick={() => saveBlob(new Blob([text], { type: "text/plain" }), "careerline-recovery-codes.txt")}
         >
-          {copied ? "Copied" : "Copy"}
-        </Button>
-        <Button variant="secondary" onClick={download}>
           Download
         </Button>
-        <Button onClick={onDone}>I&apos;ve saved them</Button>
+        <Button
+          onClick={() => {
+            release();
+            onDone();
+          }}
+        >
+          I&apos;ve saved them
+        </Button>
       </div>
     </div>
   );
@@ -329,27 +336,34 @@ function Devices() {
     queryKey: ["auth", "sessions"],
     queryFn: () => api<SessionInfo[]>("/auth/sessions"),
   });
+  const forget = useForgetSession();
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
   async function revoke(s: SessionInfo) {
     setError(null);
+    setBusy(s.id);
     try {
+      if (s.current) await flushUndo();
       await api(`/auth/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
       if (s.current) {
-        await qc.resetQueries();
+        await forget();
       } else {
         await qc.invalidateQueries({ queryKey: ["auth", "sessions"] });
       }
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setBusy(null);
     }
   }
 
   return (
     <SettingRow title="Signed-in devices" hint="Sign out anything you don't recognize.">
       {error ? <Notice>{error}</Notice> : null}
-      {sessions.isPending ? <FullPageLoader /> : null}
-      {sessions.isError ? <Notice>{errorMessage(sessions.error)}</Notice> : null}
+      {sessions.isPending ? <Placeholder label="Loading devices" /> : null}
+      {sessions.isError && !sessions.data ? <LoadError error={sessions.error} onRetry={sessions.refetch} /> : null}
+      <StaleNotice query={sessions} />
       {sessions.data ? (
         <ul className="rows">
           {sessions.data.map((s) => {
@@ -367,6 +381,8 @@ function Devices() {
                   variant="secondary"
                   size="sm"
                   aria-label={s.current ? "Sign out" : `Sign out ${device}, last active ${formatAgo(s.last_seen_at)}`}
+                  busy={busy === s.id}
+                  disabled={busy !== null}
                   onClick={() => void revoke(s)}
                 >
                   Sign out
@@ -433,6 +449,8 @@ function SingleSignOn() {
   return (
     <SettingRow title="Single sign-on" hint={`Sign in with ${label} instead of your password.`}>
       {error ? <Notice>{error}</Notice> : null}
+      {ids.isPending ? <Placeholder rows={1} label="Loading linked accounts" /> : null}
+      {ids.isError && !ids.data ? <LoadError error={ids.error} onRetry={ids.refetch} /> : null}
       {ids.data?.length ? (
         <ul className="rows">
           {ids.data.map((i) => (
@@ -440,7 +458,7 @@ function SingleSignOn() {
               <div className="grow">
                 <div className="row-title">{i.email || "Linked account"}</div>
                 <div className="muted small">
-                  {i.last_login_at ? `Last used ${formatDate(i.last_login_at.slice(0, 10))}` : "Not used yet"}
+                  {i.last_login_at ? `Last used ${formatDate(localDate(i.last_login_at))}` : "Not used yet"}
                 </div>
               </div>
               <Button variant="ghost" size="sm" aria-label={`Unlink ${i.email || "account"}`} onClick={() => void unlink(i.id)}>
@@ -449,9 +467,9 @@ function SingleSignOn() {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : ids.data ? (
         <p className="muted">No {label} account is linked yet.</p>
-      )}
+      ) : null}
       {me.data && !me.data.has_password ? (
         <p className="muted">
           This account signs in only with {label}. Set a password below to have a second way in.
@@ -474,6 +492,7 @@ function Password() {
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [errs, setErrs] = useState<Record<string, string>>({});
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
@@ -482,8 +501,9 @@ function Password() {
     e.preventDefault();
     setError(null);
     setDone(false);
+    setErrs({});
     if (next !== confirm) {
-      setError("The two new passwords don't match.");
+      setErrs({ confirm: "The two new passwords don't match." });
       return;
     }
     setBusy(true);
@@ -499,7 +519,9 @@ function Password() {
       setDone(true);
       setOpen(false);
       await qc.invalidateQueries({ queryKey: ["auth", "sessions"] });
+      await qc.invalidateQueries({ queryKey: ["auth", "activity"] });
     } catch (err) {
+      setErrs(fieldErrors(err));
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -509,6 +531,7 @@ function Password() {
   function close() {
     setOpen(false);
     setError(null);
+    setErrs({});
     setCurrent("");
     setNext("");
     setConfirm("");
@@ -546,6 +569,7 @@ function Password() {
             minLength={12}
             hint="At least 12 characters."
             value={next}
+            error={errs.new_password}
             onChange={(e) => setNext(e.target.value)}
           />
           <Field
@@ -554,6 +578,7 @@ function Password() {
             autoComplete="new-password"
             required
             value={confirm}
+            error={errs.confirm}
             onChange={(e) => setConfirm(e.target.value)}
           />
           <div className="row">

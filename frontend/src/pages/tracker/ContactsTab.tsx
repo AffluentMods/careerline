@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { DraftNotice } from "../../components/FormExtras";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
 import {
   Button,
@@ -13,6 +15,7 @@ import {
   TextAreaField,
 } from "../../components/ui";
 import { errorMessage, fieldErrors } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import { webHref } from "../../lib/links";
 import {
   ROLE_LABEL,
@@ -22,6 +25,7 @@ import {
   type Contact,
   type ContactInput,
 } from "../../lib/tracker";
+import { useLeave } from "../../lib/unsaved";
 
 export const EMPTY_CONTACT: ContactInput = {
   name: "",
@@ -34,21 +38,27 @@ export const EMPTY_CONTACT: ContactInput = {
 };
 
 export function ContactForm({
+  draftKey,
   initial,
   submitLabel,
   onSubmit,
   onCancel,
 }: {
+  /** Names the draft: the contact's id, or "new". */
+  draftKey: string;
   initial: ContactInput;
   submitLabel: string;
   onSubmit: (body: ContactInput) => Promise<unknown>;
+  /** Closes the form: after saving, and on Cancel. */
   onCancel: () => void;
 }) {
-  const [v, setV] = useState(initial);
+  const draft = useDraft(`contact-${draftKey}`, initial);
+  const v = draft.value;
+  const leave = useLeave();
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const errs = fieldErrors(error);
-  const set = (k: keyof ContactInput) => (value: string) => setV((cur) => ({ ...cur, [k]: value }));
+  const set = (k: keyof ContactInput) => (value: string) => draft.set((cur) => ({ ...cur, [k]: value }));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -56,6 +66,8 @@ export function ContactForm({
     setError(null);
     try {
       await onSubmit({ ...v, name: v.name.trim() });
+      draft.done();
+      onCancel();
     } catch (err) {
       setError(err);
       setBusy(false);
@@ -64,6 +76,7 @@ export function ContactForm({
 
   return (
     <form onSubmit={submit}>
+      <DraftNotice draft={draft} />
       <Field label="Name" required maxLength={200} value={v.name} onChange={(e) => set("name")(e.target.value)} />
       <div className="form-grid">
         <Field label="Company (optional)" maxLength={200} value={v.company} onChange={(e) => set("company")(e.target.value)} />
@@ -72,7 +85,7 @@ export function ContactForm({
           label="Email (optional)"
           type="email"
           value={v.email}
-          hint={errs.email}
+          error={errs.email}
           onChange={(e) => set("email")(e.target.value)}
         />
         <Field label="Phone (optional)" type="tel" maxLength={50} value={v.phone} onChange={(e) => set("phone")(e.target.value)} />
@@ -82,7 +95,7 @@ export function ContactForm({
         type="url"
         placeholder="https://"
         value={v.linkedin_url}
-        hint={errs.linkedin_url}
+        error={errs.linkedin_url}
         onChange={(e) => set("linkedin_url")(e.target.value)}
       />
       <TextAreaField label="Notes (optional)" rows={3} value={v.notes} onChange={(e) => set("notes")(e.target.value)} />
@@ -92,7 +105,7 @@ export function ContactForm({
         <Button type="submit" busy={busy}>
           {submitLabel}
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <Button type="button" variant="ghost" onClick={() => leave(onCancel)}>
           Cancel
         </Button>
       </div>
@@ -170,17 +183,20 @@ function ContactRow({ contact: c, onEdit }: { contact: Contact; onEdit: () => vo
   );
 }
 
-export function ContactsTab() {
+export function ContactsTab({ onAdd }: { onAdd: () => void }) {
   const contacts = useContacts();
   const m = useTrackerMutations();
   const [editing, setEditing] = useState<Contact | null>(null);
   const [q, setQ] = useState("");
   if (contacts.isPending) return <FullPageLoader />;
-  if (contacts.isError) return <Notice>{errorMessage(contacts.error)}</Notice>;
+  if (!contacts.data) return <LoadError error={contacts.error} onRetry={contacts.refetch} />;
   if (!contacts.data.length) {
     return (
       <div className="empty">
         <p>No contacts yet. Add recruiters, hiring managers, and the people who refer you.</p>
+        <Button variant="secondary" onClick={onAdd}>
+          Add your first contact
+        </Button>
       </div>
     );
   }
@@ -190,6 +206,7 @@ export function ContactsTab() {
 
   return (
     <>
+      <StaleNotice query={contacts} />
       <div className="list-tools">
         <SearchField label="Search contacts" placeholder="Name, company or role" value={q} onChange={setQ} />
       </div>
@@ -218,6 +235,7 @@ export function ContactsTab() {
       <SlideDrawer open={Boolean(editing)} title={editing ? `Edit ${editing.name}` : ""} onClose={() => setEditing(null)}>
         {editing ? (
           <ContactForm
+            draftKey={editing.id}
             initial={{
               name: editing.name,
               company: editing.company,
@@ -229,10 +247,7 @@ export function ContactsTab() {
             }}
             submitLabel="Save contact"
             onCancel={() => setEditing(null)}
-            onSubmit={async (body) => {
-              await m.updateContact.mutateAsync({ id: editing.id, body });
-              setEditing(null);
-            }}
+            onSubmit={(body) => m.updateContact.mutateAsync({ id: editing.id, body })}
           />
         ) : null}
       </SlideDrawer>

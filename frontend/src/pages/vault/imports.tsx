@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type ChangeEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { PageHead } from "../../components/PageHead";
 import { Button, Checkbox, FullPageLoader, Notice } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
-import { formatDate } from "../../lib/tracker";
+import { formatDate, localDate } from "../../lib/tracker";
+import { useUndo } from "../../lib/undo";
 import {
   KIND_LABEL,
   useEntries,
@@ -12,6 +14,7 @@ import {
   useImports,
   useProfile,
   useVaultMutations,
+  vaultKeys,
   type Entry,
   type ImportDetail,
   type ImportSummary,
@@ -55,6 +58,13 @@ export function reviewOrder(entries: Entry[]): { entry: Entry; depth: number }[]
 export function liveSelection(selected: Set<string>, entries: Entry[]): string[] {
   const drafts = new Set(entries.filter((e) => !e.verified).map((e) => e.id));
   return [...selected].filter((id) => drafts.has(id));
+}
+
+/** The picked entries plus everything under them, because deleting one takes its lines along. */
+export function withLinesUnder(ids: string[], entries: Entry[]): string[] {
+  const out = new Set(ids);
+  for (const { entry } of reviewOrder(entries)) if (entry.parent_id && out.has(entry.parent_id)) out.add(entry.id);
+  return [...out];
 }
 
 /** Suggestions worth offering: non-empty and different from the current profile. */
@@ -149,7 +159,8 @@ export function ImportsSection() {
       </ol>
 
       {imports.isPending ? <FullPageLoader /> : null}
-      {imports.isError ? <Notice>{errorMessage(imports.error)}</Notice> : null}
+      {imports.isError && !imports.data ? <LoadError error={imports.error} onRetry={imports.refetch} /> : null}
+      <StaleNotice query={imports} />
       {imports.data?.length ? (
         <section className="sec">
           <h3>Past imports</h3>
@@ -171,7 +182,7 @@ function ImportRow({ imp }: { imp: ImportSummary }) {
       <div className="grow">
         <div className="row-title">{imp.filename}</div>
         <div className="muted small">
-          {formatDate(imp.created_at)}, {formatSize(imp.size_bytes)}, {imp.stats.total ?? 0} drafts found
+          {formatDate(localDate(imp.created_at))}, {formatSize(imp.size_bytes)}, {imp.stats.total ?? 0} drafts found
         </div>
       </div>
       <span className={left ? "due" : "muted"}>{left ? `${left} to check` : "All checked"}</span>
@@ -194,16 +205,16 @@ export function ImportReview({ id }: { id: string }) {
   const profile = useProfile();
 
   if (detail.isPending || entries.isPending || profile.isPending) return <FullPageLoader />;
-  if (detail.isError) {
+  if (!detail.data) {
     return (
       <div className="page">
         <PageHead back={{ to: "/vault/imports", label: "All imports" }} title="Review import" />
-        <Notice>{errorMessage(detail.error)}</Notice>
+        <LoadError error={detail.error} onRetry={detail.refetch} />
       </div>
     );
   }
-  if (entries.isError) return <Notice>{errorMessage(entries.error)}</Notice>;
-  if (profile.isError) return <Notice>{errorMessage(profile.error)}</Notice>;
+  if (!entries.data) return <LoadError error={entries.error} onRetry={entries.refetch} />;
+  if (!profile.data) return <LoadError error={profile.error} onRetry={profile.refetch} />;
   return <Review imp={detail.data} all={entries.data} profile={profile.data} />;
 }
 
@@ -216,9 +227,12 @@ function Review({ imp, all, profile }: { imp: ImportDetail; all: Entry[]; profil
   const [finishing, setFinishing] = useState(false);
   const [discard, setDiscard] = useState(true);
 
-  const ordered = reviewOrder(imp.entries);
-  const drafts = imp.entries.filter((e) => !e.verified);
-  const live = liveSelection(selected, imp.entries);
+  const undo = useUndo();
+
+  const lines = imp.entries.filter((e) => !undo.isGone(e.id));
+  const ordered = reviewOrder(lines);
+  const drafts = lines.filter((e) => !e.verified);
+  const live = liveSelection(selected, lines);
   const allSelected = drafts.length > 0 && live.length === drafts.length;
 
   function toggle(entryId: string, on: boolean) {
@@ -243,18 +257,19 @@ function Review({ imp, all, profile }: { imp: ImportDetail; all: Entry[]; profil
     }
   }
 
-  async function discardSelected() {
+  function discardSelected() {
     setError(null);
-    setBulkBusy(true);
-    try {
-      for (const entryId of live) {
-        // Deleting a parent removes its children, so later ids may already be gone.
-        await m.remove.mutateAsync(entryId).catch(() => undefined);
-      }
-      setSelected(new Set());
-    } finally {
-      setBulkBusy(false);
-    }
+    const gone = withLinesUnder(live, lines);
+    const under = gone.length - live.length;
+    undo.remove({
+      id: gone,
+      text: `${live.length} draft${live.length === 1 ? "" : "s"} discarded${
+        under ? `, with ${under} line${under === 1 ? "" : "s"} under ${live.length === 1 ? "it" : "them"}` : ""
+      }.`,
+      path: live.map((entryId) => `/vault/entries/${entryId}`),
+      refresh: [vaultKeys.all],
+    });
+    setSelected(new Set());
   }
 
   async function finish() {
@@ -301,7 +316,7 @@ function Review({ imp, all, profile }: { imp: ImportDetail; all: Entry[]; profil
               Delete import
             </Button>
             <Button variant="ghost" onClick={() => setFinishing(false)}>
-              Keep it
+              Cancel
             </Button>
           </div>
         </div>
@@ -339,7 +354,7 @@ function Review({ imp, all, profile }: { imp: ImportDetail; all: Entry[]; profil
                   size="sm"
                   variant="secondary"
                   disabled={!live.length || bulkBusy}
-                  onClick={() => void discardSelected()}
+                  onClick={discardSelected}
                 >
                   Discard selected
                 </Button>
@@ -378,8 +393,12 @@ function Suggestions({ suggestions, profile }: { suggestions: Partial<Profile>; 
   async function apply() {
     const next: Profile = { ...profile };
     for (const o of offers) if (chosen.has(o.key)) next[o.key] = o.value;
-    await m.saveProfile.mutateAsync(next);
-    setDone(true);
+    try {
+      await m.saveProfile.mutateAsync(next);
+      setDone(true);
+    } catch {
+      // Shown below.
+    }
   }
 
   return (

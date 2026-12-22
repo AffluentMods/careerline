@@ -2,12 +2,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { PlusIcon } from "../../components/icons";
+import { LoadError, StaleNotice } from "../../components/Load";
+import { Menu } from "../../components/Menu";
 import { AddButton, PageHead, SectionMenu } from "../../components/PageHead";
-import { Button, FullPageLoader, Notice, SlideDrawer } from "../../components/ui";
-import { errorMessage } from "../../lib/api";
+import { Button, FullPageLoader, SlideDrawer } from "../../components/ui";
 import {
   childrenOf,
   KIND_LABEL,
+  sectionOf,
   useEntries,
   useSummary,
   useVaultMutations,
@@ -102,13 +104,6 @@ export function vaultSentence(summary: VaultSummary | undefined): string {
     : `${facts} ${drafts} drafts need your check before they can be used.`;
 }
 
-/** The section of the vault a fact is shown in. A line belongs where its role, project or school is. */
-export function sectionOf(entry: Entry, entries: Entry[]): string {
-  const parent = entry.parent_id ? entries.find((e) => e.id === entry.parent_id) : undefined;
-  const kind = parent?.kind ?? entry.kind;
-  return FACTS.find((s) => s.kind === kind)?.slug ?? "experience";
-}
-
 /** Skills by level, best first, then the ones without a level. */
 export function skillsByLevel(skills: Entry[]): [string, Entry[]][] {
   const levels: [string, string][] = [
@@ -150,7 +145,7 @@ function Vault({ tab }: { tab: string }) {
   const [params, setParams] = useSearchParams();
   const [opened, setOpened] = useState<Adding | "story" | null>(null);
   const [draftsOnly, setDraftsOnly] = useState(false);
-  const ready = entries.isSuccess;
+  const ready = entries.data !== undefined;
   const onFacts = tab !== "profile" && tab !== "imports";
   const current = useShownSection(tab, key, ready && onFacts);
 
@@ -167,6 +162,13 @@ function Vault({ tab }: { tab: string }) {
   const kinds = summary.data?.kinds;
   const count = (slug: string) =>
     slug === "stories" ? summary.data?.stories.total : kinds?.[FACTS.find((s) => s.slug === slug)?.kind ?? "link"]?.total;
+  const addFact = () =>
+    setOpened({
+      kind: entries.data?.some((e) => e.kind === "role") ? "achievement" : "role",
+      choices: ALL_KINDS,
+      title: "Add a fact",
+      hint: "One fact at a time, in your own words.",
+    });
   const isEmpty = entries.data?.length === 0 && summary.data?.stories.total === 0;
 
   return (
@@ -181,17 +183,23 @@ function Vault({ tab }: { tab: string }) {
               <Link className="btn btn-secondary wide-only" to="/vault/imports">
                 Import a resume
               </Link>
-              <AddButton
-                label="Add a fact"
-                onClick={() =>
-                  setOpened({
-                    kind: entries.data?.some((e) => e.kind === "role") ? "achievement" : "role",
-                    choices: ALL_KINDS,
-                    title: "Add a fact",
-                    hint: "One fact at a time, in your own words.",
-                  })
-                }
-              />
+              <div className="wide-only">
+                <AddButton label="Add a fact" onClick={addFact} />
+              </div>
+              <div className="phone-only">
+                <Menu
+                  label="Add to your vault"
+                  className="btn btn-primary add-btn"
+                  items={[
+                    { label: "Add a fact", onSelect: addFact },
+                    { label: "Add a story", onSelect: () => setOpened("story") },
+                    { label: "Import a resume", to: "/vault/imports" },
+                  ]}
+                >
+                  <PlusIcon />
+                  Add
+                </Menu>
+              </div>
             </>
           }
         />
@@ -220,14 +228,15 @@ function Vault({ tab }: { tab: string }) {
         </nav>
 
         <div className="vault-main">
-          {entries.isError ? <Notice>{errorMessage(entries.error)}</Notice> : null}
+          {entries.isError && !entries.data ? <LoadError error={entries.error} onRetry={entries.refetch} /> : null}
+          <StaleNotice query={[entries, summary]} />
           {tab === "imports" ? (
             <VaultSection slug="imports" title="Import a resume">
               <ImportsSection />
             </VaultSection>
           ) : entries.isPending ? (
             <FullPageLoader />
-          ) : entries.isError ? null : tab === "profile" ? (
+          ) : !entries.data ? null : tab === "profile" ? (
             <>
               <FirstDraft entries={entries.data} />
               <VaultSection slug="profile" title="Profile">
@@ -297,8 +306,8 @@ function Vault({ tab }: { tab: string }) {
             entries={entries.data ?? []}
             submitLabel="Add to vault"
             onCancel={close}
-            onSubmit={async (input) => {
-              const saved = await m.create.mutateAsync(input);
+            onSubmit={(input) => m.create.mutateAsync(input)}
+            onSaved={(saved) => {
               close();
               if (!onFacts) navigate(`/vault/${sectionOf(saved, [...(entries.data ?? []), saved])}`);
             }}

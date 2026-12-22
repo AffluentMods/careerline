@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
+import { DraftNotice } from "../../components/FormExtras";
 import { Button, Field, Notice, SelectField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import {
   dueInWords,
   ROLE_LABEL,
+  trackerKeys,
   useContacts,
   useTrackerMutations,
   type ApplicationDetail,
   type ContactRole,
   type ReferralStatus,
 } from "../../lib/tracker";
+import { useUndo } from "../../lib/undo";
+import { useLeave } from "../../lib/unsaved";
 
 const ROLES = Object.entries(ROLE_LABEL).map(([value, label]) => ({ value, label }));
 const REFERRAL_STATUS: { value: ReferralStatus; label: string }[] = [
@@ -26,16 +31,21 @@ export function PeoplePanel({ detail }: { detail: ApplicationDetail }) {
   const app = detail.application;
   const m = useTrackerMutations();
   const [adding, setAdding] = useState<"person" | "referral" | null>(null);
-  const error = m.unlinkContact.error ?? m.updateReferral.error ?? m.deleteReferral.error;
+  const undo = useUndo();
+  const error = m.updateReferral.error;
+  // One person can be on several applications, so the link has an id of its own.
+  const linkId = (contactId: string) => `${app.id}/${contactId}`;
+  const contacts = detail.contacts.filter((c) => !undo.isGone(linkId(c.contact.id)));
+  const referrals = detail.referrals.filter((r) => !undo.isGone(r.id));
 
   return (
     <>
       {error ? <Notice>{errorMessage(error)}</Notice> : null}
       <section>
         <h3>People</h3>
-        {detail.contacts.length ? (
+        {contacts.length ? (
           <ul className="rows tight">
-            {detail.contacts.map(({ contact, role }) => (
+            {contacts.map(({ contact, role }) => (
               <li key={contact.id}>
                 <div className="grow">
                   <div className="row-title">{contact.name}</div>
@@ -50,7 +60,14 @@ export function PeoplePanel({ detail }: { detail: ApplicationDetail }) {
                   variant="ghost"
                   size="sm"
                   aria-label={`Remove ${contact.name} from this application`}
-                  onClick={() => m.unlinkContact.mutate({ applicationId: app.id, contactId: contact.id })}
+                  onClick={() =>
+                    undo.remove({
+                      id: linkId(contact.id),
+                      text: `Removed ${contact.name} from this application`,
+                      path: `/tracker/applications/${app.id}/contacts/${contact.id}`,
+                      refresh: [trackerKeys.all],
+                    })
+                  }
                 >
                   Remove
                 </Button>
@@ -61,11 +78,11 @@ export function PeoplePanel({ detail }: { detail: ApplicationDetail }) {
           <p className="muted">Nobody yet. Add the recruiter or anyone who interviews you.</p>
         )}
       </section>
-      {detail.referrals.length ? (
+      {referrals.length ? (
         <section>
           <h3>Referrals</h3>
           <ul className="rows tight">
-            {detail.referrals.map((r) => (
+            {referrals.map((r) => (
               <li key={r.id}>
                 <div className="grow">
                   <div className="row-title">{r.contact_name}</div>
@@ -93,7 +110,14 @@ export function PeoplePanel({ detail }: { detail: ApplicationDetail }) {
                   variant="ghost"
                   size="sm"
                   aria-label={`Remove the referral from ${r.contact_name}`}
-                  onClick={() => m.deleteReferral.mutate(r.id)}
+                  onClick={() =>
+                    undo.remove({
+                      id: r.id,
+                      text: `Removed the referral from ${r.contact_name}`,
+                      path: `/tracker/referrals/${r.id}`,
+                      refresh: [trackerKeys.all],
+                    })
+                  }
                 >
                   Remove
                 </Button>
@@ -134,13 +158,18 @@ function PersonForm({
     referral ? detail.referrals.map((r) => r.contact_id) : detail.contacts.map((c) => c.contact.id),
   );
   const known = (contacts.data ?? []).filter((c) => !taken.has(c.id));
-  const [contactId, setContactId] = useState("");
-  const [role, setRole] = useState<ContactRole>("recruiter");
-  const [name, setName] = useState("");
-  const [title, setTitle] = useState("");
-  const [email, setEmail] = useState("");
-  const [status, setStatus] = useState<ReferralStatus>("to_ask");
-  const [followUp, setFollowUp] = useState("");
+  const leave = useLeave();
+  const draft = useDraft(`${referral ? "referral" : "person"}-${app.id}`, {
+    contactId: "",
+    role: "recruiter" as ContactRole,
+    name: "",
+    title: "",
+    email: "",
+    status: "to_ask" as ReferralStatus,
+    followUp: "",
+  });
+  const { contactId, role, name, title, email, status, followUp } = draft.value;
+  const set = (change: Partial<typeof draft.value>) => draft.set((now) => ({ ...now, ...change }));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -159,7 +188,7 @@ function PersonForm({
         });
         id = created.id;
         // If the next step fails, trying again must not create the same person twice.
-        setContactId(id);
+        set({ contactId: id });
       }
       if (referral) {
         await m.addReferral.mutateAsync({
@@ -169,6 +198,7 @@ function PersonForm({
       } else {
         await m.linkContact.mutateAsync({ applicationId: app.id, contactId: id, role });
       }
+      draft.done();
       onDone();
     } catch (err) {
       setError(errorMessage(err));
@@ -178,6 +208,7 @@ function PersonForm({
 
   return (
     <form className="panel stack" onSubmit={submit}>
+      <DraftNotice draft={draft} />
       <SelectField
         label={referral ? "Who's referring you" : "Person"}
         required
@@ -187,14 +218,14 @@ function PersonForm({
           { value: "new", label: "Someone new" },
           ...known.map((c) => ({ value: c.id, label: c.company ? `${c.name} (${c.company})` : c.name })),
         ]}
-        onChange={(e) => setContactId(e.target.value)}
+        onChange={(e) => set({ contactId: e.target.value })}
       />
       {contactId === "new" ? (
         <>
-          <Field label="Name" required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+          <Field label="Name" required maxLength={200} value={name} onChange={(e) => set({ name: e.target.value })} />
           <div className="form-grid">
-            <Field label="Title (optional)" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
-            <Field label="Email (optional)" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Field label="Title (optional)" maxLength={200} value={title} onChange={(e) => set({ title: e.target.value })} />
+            <Field label="Email (optional)" type="email" value={email} onChange={(e) => set({ email: e.target.value })} />
           </div>
         </>
       ) : null}
@@ -204,24 +235,24 @@ function PersonForm({
             label="Status"
             value={status}
             options={REFERRAL_STATUS}
-            onChange={(e) => setStatus(e.target.value as ReferralStatus)}
+            onChange={(e) => set({ status: e.target.value as ReferralStatus })}
           />
           <Field
             label="Follow up on (optional)"
             type="date"
             value={followUp}
-            onChange={(e) => setFollowUp(e.target.value)}
+            onChange={(e) => set({ followUp: e.target.value })}
           />
         </div>
       ) : (
-        <SelectField label="Role" value={role} options={ROLES} onChange={(e) => setRole(e.target.value as ContactRole)} />
+        <SelectField label="Role" value={role} options={ROLES} onChange={(e) => set({ role: e.target.value as ContactRole })} />
       )}
       {error ? <Notice>{error}</Notice> : null}
       <div className="row">
         <Button type="submit" busy={busy}>
           {referral ? "Add referral" : "Add person"}
         </Button>
-        <Button type="button" variant="ghost" onClick={onDone}>
+        <Button type="button" variant="ghost" onClick={() => leave(onDone)}>
           Cancel
         </Button>
       </div>

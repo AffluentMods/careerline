@@ -15,10 +15,12 @@ import {
   groupByStage,
   hourlyCents,
   isPressing,
+  localDate,
   localToday,
   nextStep,
   nextStepLine,
   parseMoney,
+  postedDate,
   sortForBoard,
   stageDates,
   type ApplicationDetail,
@@ -87,10 +89,24 @@ describe("dates", () => {
   });
 
   it("says when something happened", () => {
-    expect(formatAgo("2026-11-04T00:00:00Z", "2026-11-04")).toBe("today");
-    expect(formatAgo("2026-11-03T00:00:00Z", "2026-11-04")).toBe("yesterday");
-    expect(formatAgo("2026-10-31T00:00:00Z", "2026-11-04")).toBe("4 days ago");
-    expect(formatAgo("2026-10-01T00:00:00Z", "2026-11-04")).toBe("Oct 1");
+    expect(formatAgo("2026-11-04T12:00:00", "2026-11-04")).toBe("today");
+    expect(formatAgo("2026-11-03T12:00:00", "2026-11-04")).toBe("yesterday");
+    expect(formatAgo("2026-10-31T12:00:00", "2026-11-04")).toBe("4 days ago");
+    expect(formatAgo("2026-10-01T12:00:00", "2026-11-04")).toBe("Oct 1");
+  });
+
+  it("dates a moment by the calendar here, not in London", () => {
+    const evening = new Date(2026, 10, 4, 23, 30);
+    expect(localDate(evening.toISOString())).toBe("2026-11-04");
+    expect(localDate("2026-11-04")).toBe("2026-11-04");
+    expect(formatAgo(evening.toISOString(), "2026-11-04")).toBe("today");
+  });
+
+  it("keeps the day of a posting that only says a day", () => {
+    expect(postedDate("2026-11-04T00:00:00Z")).toBe("2026-11-04");
+    expect(postedDate("2026-11-04T00:00:00+00:00")).toBe("2026-11-04");
+    const evening = new Date(2026, 10, 4, 23, 30);
+    expect(postedDate(evening.toISOString())).toBe("2026-11-04");
   });
 
   it("words the next step, with a verb for deadlines", () => {
@@ -112,9 +128,9 @@ describe("dates", () => {
     const detail = {
       application: { applied_on: "2026-10-02" },
       events: [
-        move("screening", "2026-10-12T00:00:00Z"),
-        move("applied", "2026-10-05T00:00:00Z"),
-        { kind: "note", occurred_at: "2026-10-20T00:00:00Z", data: {} } as unknown as TimelineEvent,
+        move("screening", "2026-10-12T12:00:00"),
+        move("applied", "2026-10-05T12:00:00"),
+        { kind: "note", occurred_at: "2026-10-20T12:00:00", data: {} } as unknown as TimelineEvent,
       ],
     } as unknown as ApplicationDetail;
     expect(stageDates(detail)).toEqual({ applied: "2026-10-02", screening: "2026-10-12" });

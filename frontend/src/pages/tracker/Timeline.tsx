@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
+import { DraftNotice } from "../../components/FormExtras";
 import { DocIcon, PlusIcon } from "../../components/icons";
 import { Menu } from "../../components/Menu";
 import { Button, Field, Notice, SelectField, TextAreaField } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import {
   downloadUrl,
   formatBytes,
   formatDate,
   localDate,
   sentenceCase,
+  trackerKeys,
   useTrackerMutations,
   type ApplicationDetail,
   type Attachment,
@@ -17,6 +20,8 @@ import {
   type EventKind,
   type TimelineEvent,
 } from "../../lib/tracker";
+import { useUndo } from "../../lib/undo";
+import { useLeave } from "../../lib/unsaved";
 
 export type EntryKind = Exclude<EventKind, "stage_change">;
 
@@ -45,7 +50,17 @@ export function eventSummary(e: Pick<TimelineEvent, "data">): string {
   return [sentenceCase(parts.filter(Boolean).join(" ")), d.materials].filter(Boolean).join(", ");
 }
 
-export function FileRow({ file, onDelete }: { file: Attachment; onDelete: () => void }) {
+/** One file. Removing it can be undone for a few seconds. */
+export function FileRow({ file }: { file: Attachment }) {
+  const undo = useUndo();
+  if (undo.isGone(file.id)) return null;
+  const remove = () =>
+    undo.remove({
+      id: file.id,
+      text: `Removed ${file.filename}`,
+      path: `/tracker/attachments/${file.id}`,
+      refresh: [trackerKeys.all],
+    });
   return (
     <li>
       <DocIcon />
@@ -53,9 +68,14 @@ export function FileRow({ file, onDelete }: { file: Attachment; onDelete: () => 
         <a href={downloadUrl(file.id)} download>
           {file.filename}
         </a>{" "}
-        <span className="muted small">{formatBytes(file.size_bytes)}</span>
+        <span className="muted small">{formatBytes(file.size_bytes)}</span>{" "}
+        {file.sent_copy ? (
+          <span className="badge badge-info" title="Kept exactly as it was when you applied">
+            What you sent
+          </span>
+        ) : null}
       </div>
-      <Button variant="ghost" size="sm" aria-label={`Remove ${file.filename}`} onClick={onDelete}>
+      <Button variant="ghost" size="sm" aria-label={`Remove ${file.filename}`} onClick={remove}>
         Remove
       </Button>
     </li>
@@ -68,14 +88,34 @@ function nowLocalInput(): string {
   return d.toISOString().slice(0, 16);
 }
 
+/** Only what belongs to this kind of entry. Switching kinds keeps the rest in the form. */
+function dataFor(kind: EntryKind, d: EventData): EventData {
+  if (kind === "sent") return d.materials ? { materials: d.materials } : {};
+  const out: EventData = {};
+  if (kind === "interview" && d.interview_format) out.interview_format = d.interview_format;
+  if (kind === "contact" && d.channel) out.channel = d.channel;
+  if ((kind === "interview" || kind === "contact") && d.with_whom) out.with_whom = d.with_whom;
+  return out;
+}
+
 function EntryForm({ applicationId, start, onDone }: { applicationId: string; start: EntryKind; onDone: () => void }) {
   const m = useTrackerMutations();
+  const leave = useLeave();
   const [kind, setKind] = useState<EntryKind>(start);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [when, setWhen] = useState(nowLocalInput);
-  const [data, setData] = useState<EventData>({});
+  // The Note and Interview buttons also work while the form is open: the text stays.
+  const [started, setStarted] = useState(start);
+  if (started !== start) {
+    setStarted(start);
+    setKind(start);
+  }
+  const [initial] = useState(() => ({ title: "", body: "", when: nowLocalInput(), data: {} as EventData }));
+  const draft = useDraft(`entry-${applicationId}`, initial);
+  const { title, body, when, data } = draft.value;
+  const set = (change: Partial<typeof draft.value>) => draft.set((now) => ({ ...now, ...change }));
+  const setData = (next: EventData) => set({ data: next });
   const [file, setFile] = useState<File | null>(null);
+  /** The entry, once it's saved. When only the file failed, trying again sends only the file. */
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -83,32 +123,66 @@ function EntryForm({ applicationId, start, onDone }: { applicationId: string; st
     e.preventDefault();
     setBusy(true);
     setError(null);
+    let eventId = savedId;
     try {
-      const event = await m.addEvent.mutateAsync({
-        applicationId,
-        body: { kind, title: title.trim(), body: body.trim(), occurred_at: new Date(when).toISOString(), data },
-      });
-      if (file) await m.upload.mutateAsync({ applicationId, file, eventId: event.id });
+      if (!eventId) {
+        const event = await m.addEvent.mutateAsync({
+          applicationId,
+          body: {
+            kind,
+            title: title.trim(),
+            body: body.trim(),
+            occurred_at: new Date(when).toISOString(),
+            data: dataFor(kind, data),
+          },
+        });
+        eventId = event.id;
+        draft.done();
+      }
+      if (file) await m.upload.mutateAsync({ applicationId, file, eventId });
       onDone();
     } catch (err) {
+      setSavedId(eventId);
       setError(errorMessage(err));
       setBusy(false);
     }
   }
 
+  if (savedId) {
+    return (
+      <form className="panel stack entry-form-panel" aria-label="Add the file" onSubmit={submit}>
+        <p>The entry is in your timeline, but the file isn&apos;t yet.</p>
+        {error ? <Notice>{error}</Notice> : null}
+        <Field
+          label="File"
+          type="file"
+          accept={FILE_TYPES}
+          hint={file ? `${file.name} is picked. Choose another to replace it.` : "PDF, Word, PNG, JPEG or text, up to 10 MB."}
+          onChange={(e) => setFile(e.target.files?.[0] ?? file)}
+        />
+        <div className="row">
+          <Button type="submit" busy={busy} disabled={!file}>
+            Try the file again
+          </Button>
+          <Button type="button" variant="ghost" onClick={onDone}>
+            Leave the file out
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <form className="panel stack entry-form-panel" aria-label="Add to timeline" onSubmit={submit}>
+      <DraftNotice draft={draft} />
       <div className="form-grid">
         <SelectField
           label="What happened"
           value={kind}
           options={KINDS}
-          onChange={(e) => {
-            setKind(e.target.value as EntryKind);
-            setData({});
-          }}
+          onChange={(e) => setKind(e.target.value as EntryKind)}
         />
-        <Field label="When" type="datetime-local" value={when} required onChange={(e) => setWhen(e.target.value)} />
+        <Field label="When" type="datetime-local" value={when} required onChange={(e) => set({ when: e.target.value })} />
         {kind === "sent" ? (
           <div className="span-2">
             <Field
@@ -156,10 +230,10 @@ function EntryForm({ applicationId, start, onDone }: { applicationId: string; st
         autoFocus={kind === "note"}
         required={kind === "note" && !title.trim() && !file}
         value={body}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={(e) => set({ body: e.target.value })}
       />
       <div className="form-grid">
-        <Field label="Title (optional)" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+        <Field label="Title (optional)" maxLength={200} value={title} onChange={(e) => set({ title: e.target.value })} />
         <Field
           label="Attach a file (optional)"
           type="file"
@@ -173,7 +247,7 @@ function EntryForm({ applicationId, start, onDone }: { applicationId: string; st
         <Button type="submit" busy={busy}>
           Add to timeline
         </Button>
-        <Button type="button" variant="ghost" onClick={onDone}>
+        <Button type="button" variant="ghost" onClick={() => leave(onDone)}>
           Cancel
         </Button>
       </div>
@@ -201,8 +275,10 @@ export function Timeline({
   onAdding: (kind: EntryKind | null) => void;
 }) {
   const m = useTrackerMutations();
+  const undo = useUndo();
   const app = detail.application;
-  const error = m.upload.error ?? m.deleteEvent.error ?? m.deleteAttachment.error;
+  const error = m.upload.error;
+  const events = detail.events.filter((e) => !undo.isGone(e.id));
   return (
     <section aria-label="Timeline">
       <div className="row-between timeline-head">
@@ -235,10 +311,10 @@ export function Timeline({
       </div>
       {error ? <Notice>{errorMessage(error)}</Notice> : null}
       {adding ? (
-        <EntryForm key={adding} applicationId={app.id} start={adding} onDone={() => onAdding(null)} />
+        <EntryForm applicationId={app.id} start={adding} onDone={() => onAdding(null)} />
       ) : null}
       <ol className="rows top timeline-rows">
-        {detail.events.map((e) => {
+        {events.map((e) => {
           const day = localDate(e.occurred_at);
           const summary = eventSummary(e);
           const heading = e.title || summary;
@@ -258,14 +334,26 @@ export function Timeline({
                     {e.attachments.length ? (
                       <ul className="files">
                         {e.attachments.map((f) => (
-                          <FileRow key={f.id} file={f} onDelete={() => m.deleteAttachment.mutate(f.id)} />
+                          <FileRow key={f.id} file={f} />
                         ))}
                       </ul>
                     ) : null}
                   </div>
                   <Menu
                     label={`Delete ${KIND_NAME[e.kind]} from ${formatDate(day)}`}
-                    items={[{ label: "Delete", danger: true, onSelect: () => m.deleteEvent.mutate(e.id) }]}
+                    items={[
+                      {
+                        label: "Delete",
+                        danger: true,
+                        onSelect: () =>
+                          undo.remove({
+                            id: e.id,
+                            text: "Deleted from the timeline",
+                            path: `/tracker/events/${e.id}`,
+                            refresh: [trackerKeys.all],
+                          }),
+                      },
+                    ]}
                   />
                 </>
               )}

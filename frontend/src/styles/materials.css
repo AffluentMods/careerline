@@ -269,6 +269,33 @@ del {
   margin-top: 18px;
 }
 
+/* ---- Changing a document ------------------------------------------------------------------- */
+.paper-line.is-hidden {
+  color: #5d6b66;
+  opacity: 0.75;
+  text-decoration: line-through;
+}
+.paper-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid #84938d;
+  border-radius: 4px;
+  color: #3c4a45;
+  font-size: 12px;
+  text-decoration: none;
+}
+.paper-line .paper-entry-head {
+  width: 100%;
+}
+.paper-line + ul {
+  margin-top: 4px;
+}
+.paper-add {
+  max-width: 700px;
+  margin: 14px auto 0;
+}
+
 @media (max-width: 1080px) {
   .doc-split {
     grid-template-columns: minmax(0, 1fr);
@@ -292,5 +319,15 @@ del {
   .paper-entry-head {
     flex-direction: column;
     gap: 0;
+  }
+}
+@media (max-width: 860px) {
+  /* The main button fills the row, the menu stays beside it. */
+  .doc-head .page-actions {
+    flex: 0 0 100%;
+    flex-wrap: nowrap;
+  }
+  .doc-head .page-actions > .btn {
+    flex: 1;
   }
 }

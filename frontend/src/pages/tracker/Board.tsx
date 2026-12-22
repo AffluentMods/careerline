@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useQueryClient } from "@tanstack/react-query";
 import { useState, type DragEvent } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDownIcon } from "../../components/icons";
 import { Menu, type MenuItem } from "../../components/Menu";
 import { useToast } from "../../components/Toast";
 import { Button, Notice } from "../../components/ui";
-import { errorMessage } from "../../lib/api";
-import { useFollowUps } from "../../lib/followups";
+import { api, errorMessage } from "../../lib/api";
+import { useQuiet } from "../../lib/followups";
+import type { DocSummary } from "../../lib/materials";
 import {
   addDays,
   CLOSED_STAGES,
@@ -25,6 +27,7 @@ import {
   type Stage,
 } from "../../lib/tracker";
 import { usePhone } from "../../lib/useWide";
+import { SentCopies } from "./SentCopies";
 
 const DRAG_TYPE = "application/x-careerline-application";
 
@@ -70,20 +73,47 @@ export function FollowUpOffer({ app, onClose }: { app: { id: string; title: stri
 
 export function useStageMove() {
   const m = useTrackerMutations();
+  const qc = useQueryClient();
   const toast = useToast();
+  const [asking, setAsking] = useState<{ app: Movable; docs: DocSummary[] } | null>(null);
   const [followUp, setFollowUp] = useState<{ id: string; title: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function moveNow(app: Movable, stage: Stage, documentIds: string[] = []) {
+    await m.moveStage.mutateAsync({ id: app.id, stage, documentIds });
+    if (stage === "applied") setFollowUp({ id: app.id, title: app.title });
+    else {
+      setFollowUp(null);
+      toast.push(`"${app.title}" is now in ${STAGE_LABEL[stage]}`);
+    }
+  }
+
+  /** What was written for this job. Nothing when it can't be loaded: that mustn't stop the move. */
+  async function documentsFor(id: string): Promise<DocSummary[]> {
+    try {
+      const docs = await qc.fetchQuery({
+        queryKey: ["materials", "list", `application_id=${id}`],
+        queryFn: () => api<DocSummary[]>(`/materials/documents?application_id=${id}`),
+        retry: false,
+      });
+      return Array.isArray(docs) ? docs : [];
+    } catch {
+      return [];
+    }
+  }
 
   async function move(app: Movable, stage: Stage) {
     if (app.stage === stage) return;
     setError(null);
     try {
-      await m.moveStage.mutateAsync({ id: app.id, stage });
-      if (stage === "applied") setFollowUp({ id: app.id, title: app.title });
-      else {
-        setFollowUp(null);
-        toast.push(`"${app.title}" is now in ${STAGE_LABEL[stage]}`);
+      if (stage === "applied" && app.stage === "saved") {
+        const docs = await documentsFor(app.id);
+        if (docs.length) {
+          setAsking({ app, docs });
+          return;
+        }
       }
+      await moveNow(app, stage);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -93,6 +123,17 @@ export function useStageMove() {
     <>
       {followUp ? <FollowUpOffer app={followUp} onClose={() => setFollowUp(null)} /> : null}
       {error ? <Notice>{error}</Notice> : null}
+      {asking ? (
+        <SentCopies
+          title={asking.app.title}
+          docs={asking.docs}
+          onMove={async (ids) => {
+            await moveNow(asking.app, "applied", ids);
+            setAsking(null);
+          }}
+          onClose={() => setAsking(null)}
+        />
+      ) : null}
     </>
   );
   return { move, notes };
@@ -140,7 +181,7 @@ export function statusLine(app: ApplicationSummary, quietDays: number | undefine
 }
 
 function useQuietDays(): Map<string, number> {
-  const quiet = useFollowUps();
+  const quiet = useQuiet();
   return new Map((quiet.data ?? []).map((q) => [q.application_id, q.days_quiet]));
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** The form for a vault fact, and the ways a fact is shown: a line, a block, a chip, and a draft to review. */
 import { useState, type FormEvent, type ReactNode } from "react";
+import { DraftNotice } from "../../components/FormExtras";
 import { CheckIcon } from "../../components/icons";
 import { Menu, type MenuItem } from "../../components/Menu";
 import {
@@ -14,6 +15,7 @@ import {
   TextAreaField,
 } from "../../components/ui";
 import { errorMessage, fieldErrors } from "../../lib/api";
+import { useDraft } from "../../lib/drafts";
 import { webHref } from "../../lib/links";
 import {
   ALLOWED_PARENTS,
@@ -35,10 +37,11 @@ import {
   type FormValues,
   type Kind,
 } from "../../lib/vault";
+import { useLeave } from "../../lib/unsaved";
 
 const DATE_PATTERN = "(19|20)\\d{2}(-(0[1-9]|1[0-2]))?";
 
-export interface EntryFormProps {
+export interface EntryFormProps<T> {
   kind: Kind;
   /** Kinds the user may switch to (import review). Omit to lock the kind. */
   kindChoices?: Kind[];
@@ -46,11 +49,13 @@ export interface EntryFormProps {
   parentId?: string | null;
   entries: Entry[];
   submitLabel: string;
-  onSubmit: (input: EntryInput) => Promise<unknown>;
+  onSubmit: (input: EntryInput) => Promise<T>;
+  /** After saving, once the form has nothing unsaved any more. */
+  onSaved: (result: T) => void;
   onCancel: () => void;
 }
 
-export function EntryForm({
+export function EntryForm<T>({
   kind: startKind,
   kindChoices,
   initial,
@@ -58,13 +63,18 @@ export function EntryForm({
   entries,
   submitLabel,
   onSubmit,
+  onSaved,
   onCancel,
-}: EntryFormProps) {
-  const [kind, setKind] = useState<Kind>(startKind);
-  const [values, setValues] = useState<FormValues>(() => toForm(startKind, initial?.data ?? {}));
-  const [parent, setParent] = useState<string>(initial ? (initial.parent_id ?? "") : (parentId ?? ""));
-  const [evidence, setEvidence] = useState(initial?.evidence_note ?? "");
-  const [verified, setVerified] = useState(initial ? initial.verified : true);
+}: EntryFormProps<T>) {
+  const leave = useLeave();
+  const draft = useDraft(`vault-${initial?.id ?? `new-${startKind}-${parentId ?? ""}`}`, {
+    kind: startKind,
+    values: toForm(startKind, initial?.data ?? {}),
+    parent: initial ? (initial.parent_id ?? "") : (parentId ?? ""),
+    evidence: initial?.evidence_note ?? "",
+    verified: initial ? initial.verified : true,
+  });
+  const { kind, values, parent, evidence, verified } = draft.value;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -75,9 +85,13 @@ export function EntryForm({
   const errs = fieldErrors(error);
 
   function changeKind(next: Kind) {
-    setValues((v) => convertForm(kind, next, v));
-    setKind(next);
-    if (!ALLOWED_PARENTS[next].some((k) => k !== null)) setParent("");
+    const keepsParent = ALLOWED_PARENTS[next].some((k) => k !== null);
+    draft.set((cur) => ({
+      ...cur,
+      kind: next,
+      values: convertForm(cur.kind, next, cur.values),
+      parent: keepsParent ? cur.parent : "",
+    }));
   }
 
   async function submit(e: FormEvent) {
@@ -85,23 +99,27 @@ export function EntryForm({
     setBusy(true);
     setError(null);
     try {
-      await onSubmit({
+      const result = await onSubmit({
         kind,
         parent_id: canHaveParent && parent ? parent : null,
         data: fromForm(kind, values),
         evidence_note: evidence.trim(),
         verified,
       });
+      draft.done();
+      onSaved(result);
     } catch (err) {
       setError(err);
       setBusy(false);
     }
   }
 
-  const set = (name: string) => (v: string) => setValues((cur) => ({ ...cur, [name]: v }));
+  const set = (name: string) => (v: string) =>
+    draft.set((cur) => ({ ...cur, values: { ...cur.values, [name]: v } as FormValues }));
 
   return (
     <form className="stack" onSubmit={submit}>
+      <DraftNotice draft={draft} />
       {kindChoices ? (
         <SelectField
           label="Kind"
@@ -117,9 +135,10 @@ export function EntryForm({
             value: values[f.name] ?? "",
             required: f.required,
             maxLength: f.maxLength,
+            error: errs[f.name],
           };
-          const hint = errs[f.name] ? <span className="field-error">{errs[f.name]}</span> : f.hint;
-                    if (f.type === "textarea") {
+          const hint = f.hint;
+          if (f.type === "textarea") {
             return (
               <div key={f.name} className="span-2">
                 <TextAreaField {...common} hint={hint} onChange={(e) => set(f.name)(e.target.value)} />
@@ -156,13 +175,13 @@ export function EntryForm({
             label={needsParent ? "Belongs to" : "Belongs to (optional)"}
             value={parent}
             required={needsParent}
-            onChange={(e) => setParent(e.target.value)}
+            onChange={(e) => draft.set((cur) => ({ ...cur, parent: e.target.value }))}
             placeholder={needsParent ? "Choose one" : "Nothing (stands alone)"}
             options={parentChoices.map((p) => ({
               value: p.id,
               label: `${KIND_LABEL[p.kind]}: ${entryTitle(p)}${entrySubtitle(p) ? `, ${entrySubtitle(p)}` : ""}`,
             }))}
-            hint={errs.parent_id}
+            error={errs.parent_id}
           />
         ) : null}
         <div className="span-2">
@@ -171,14 +190,14 @@ export function EntryForm({
             rows={2}
             value={evidence}
             maxLength={2000}
-            onChange={(e) => setEvidence(e.target.value)}
+            onChange={(e) => draft.set((cur) => ({ ...cur, evidence: e.target.value }))}
             hint="Where this can be checked, such as an offer letter, certificate ID, or review."
           />
         </div>
       </div>
       <Checkbox
         checked={verified}
-        onChange={(e) => setVerified(e.target.checked)}
+        onChange={(e) => draft.set((cur) => ({ ...cur, verified: e.target.checked }))}
         label="I confirm this is accurate"
         hint="Unticked entries stay drafts. Drafts are never used by the AI."
       />
@@ -187,7 +206,7 @@ export function EntryForm({
         <Button type="submit" busy={busy}>
           {submitLabel}
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <Button type="button" variant="ghost" onClick={() => leave(onCancel)}>
           Cancel
         </Button>
       </div>
@@ -274,14 +293,13 @@ function useEntryActions(entry: Entry, entries: Entry[], kindChoices?: Kind[]) {
           entries={entries}
           submitLabel="Save"
           onCancel={() => setOpen(null)}
-          onSubmit={async (input) => {
-            const { kind: nextKind, ...body } = input;
-            await m.update.mutateAsync({
+          onSubmit={({ kind: nextKind, ...body }) =>
+            m.update.mutateAsync({
               id: entry.id,
               body: nextKind === entry.kind ? body : { ...body, kind: nextKind },
-            });
-            setOpen(null);
-          }}
+            })
+          }
+          onSaved={() => setOpen(null)}
         />
       </SlideDrawer>
     </>

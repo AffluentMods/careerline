@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useAiSettings } from "./ai";
 import { useInterviewMutations, usePreps } from "./assistant";
 import { useDocuments, useMaterialsMutations, type DocSummary } from "./materials";
-import { formatAgo } from "./tracker";
+import { formatAgoTime } from "./tracker";
 
 export type ReadyKey = "resume" | "cover_letter" | "prep";
 type Method = "rules" | "ai";
@@ -22,12 +22,13 @@ export interface ReadyItem {
 }
 
 function docDetail(d: DocSummary): string {
-  const state = d.stale
+  const state = d.stale || d.stale_count
     ? "your vault changed since"
     : d.flagged
       ? `${d.flagged} line${d.flagged === 1 ? "" : "s"} to check`
       : "every line backed";
-  return `Made ${formatAgo(d.created_at)}, ${state}`;
+  const version = d.version_label ? `Version ${d.version_label}, made` : "Made";
+  return `${version} ${formatAgoTime(d.created_at)}, ${state}`;
 }
 
 export function useReady(target: { postingId?: string; applicationId?: string }) {
@@ -67,7 +68,12 @@ export function useReady(target: { postingId?: string; applicationId?: string })
       detail: made[0] ? docDetail(made[0]) : "Not started",
       versions: made.map((d) => ({
         to: `/materials/${d.id}`,
-        label: `${name} from ${formatAgo(d.created_at)}${d.method === "ai" ? ", written with AI" : ""}`,
+        label: [
+          d.version_label ? `Version ${d.version_label}, ${formatAgoTime(d.created_at)}` : `${name} from ${formatAgoTime(d.created_at)}`,
+          d.method === "ai" ? "written with AI" : "",
+        ]
+          .filter(Boolean)
+          .join(", "),
       })),
       busy: materials.generate.isPending && materials.generate.variables?.kind === kind,
       make: (method) => makeDoc(kind, method),
@@ -87,7 +93,7 @@ export function useReady(target: { postingId?: string; applicationId?: string })
         : "Not started",
       versions: prepped.map((p) => ({
         to: `/interview/${p.id}`,
-        label: `${p.questions.length} questions from ${formatAgo(p.created_at)}${p.method === "ai" ? ", written with AI" : ""}`,
+        label: `${p.questions.length} questions from ${formatAgoTime(p.created_at)}${p.method === "ai" ? ", written with AI" : ""}`,
       })),
       busy: interview.createPrep.isPending,
       make: makePrep,

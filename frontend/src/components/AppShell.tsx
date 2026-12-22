@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useState, type ComponentType } from "react";
+import { Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import type { User } from "../lib/api";
 import { useAuthStatus, useSignOut } from "../lib/auth";
 import { usePostings } from "../lib/discovery";
+import { useFocusTrap } from "../lib/focus";
 import { greeting } from "../lib/greeting";
 import { useTheme, type ThemeChoice } from "../lib/theme";
 import { localToday, useTrackerSummary } from "../lib/tracker";
+import { leaveSafely } from "../lib/unsaved";
 import { useSummary } from "../lib/vault";
 import { CommandPalette } from "./CommandPalette";
+import { ErrorBoundary } from "./ErrorBoundary";
 import {
   BoardIcon,
   BriefcaseIcon,
@@ -29,7 +32,7 @@ import {
   SunIcon,
   VaultIcon,
 } from "./icons";
-import { Logo } from "./ui";
+import { FullPageLoader, Logo } from "./ui";
 
 interface NavItem {
   to: string;
@@ -100,7 +103,10 @@ export function AppShell({ user }: { user: User }) {
   const setMoreOpen = (next: boolean) => setMoreOn(next ? location.pathname : null);
 
   const [theme, setTheme] = useTheme();
-  const signOut = useSignOut();
+  const endSession = useSignOut();
+  const signOut = () => leaveSafely(() => void endSession());
+  // Two-step sign-in needs a password, so accounts without one aren't nagged.
+  const twoStepOff = !user.mfa_enabled && user.has_password;
   const demo = Boolean(useAuthStatus().data?.demo);
   const summary = useSummary();
   const review = summary.data?.needs_review ?? 0;
@@ -149,23 +155,7 @@ export function AppShell({ user }: { user: User }) {
       </div>
       <div className="account-menu-sec">
         <span className="account-menu-label">Theme</span>
-        <div className="theme-switch" role="radiogroup" aria-label="Theme">
-          {THEMES.map(({ value, label, icon: IconC }) => (
-            <button
-              key={value}
-              type="button"
-              role="radio"
-              aria-checked={theme === value}
-              aria-label={label}
-              title={label}
-              className="theme-opt"
-              onClick={() => setTheme(value)}
-            >
-              <IconC />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
+        <ThemeSwitch theme={theme} onTheme={setTheme} />
       </div>
       <div className="account-menu-sec">
         <button
@@ -173,7 +163,7 @@ export function AppShell({ user }: { user: User }) {
           className="account-menu-btn"
           onClick={() => {
             setAccountOpen(false);
-            void signOut();
+            signOut();
           }}
         >
           <LogoutIcon />
@@ -281,7 +271,7 @@ export function AppShell({ user }: { user: User }) {
               <NavLink to="/settings" className="nav-link">
                 <GearIcon />
                 <span>Settings</span>
-                {!user.mfa_enabled ? <span className="dot" title="Two-step sign-in is off" /> : null}
+                {twoStepOff ? <TwoStepOff /> : null}
               </NavLink>
             </li>
           </ul>
@@ -308,7 +298,11 @@ export function AppShell({ user }: { user: User }) {
       {accountMenu}
 
       <main id="main" className="main" tabIndex={-1}>
-        <Outlet />
+        <ErrorBoundary page={location.pathname}>
+          <Suspense fallback={<FullPageLoader />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       <nav className="phone-nav" aria-label="Primary navigation">
@@ -331,74 +325,117 @@ export function AppShell({ user }: { user: User }) {
       </nav>
 
       {moreOpen ? (
-        <div
-          className="scrim"
-          role="dialog"
-          aria-modal="true"
-          aria-label="More pages"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setMoreOpen(false);
-          }}
-        >
-          <div id="more-drawer" className="more-sheet">
-            <div className="row-between">
-              <h2>More</h2>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Close menu"
-                onClick={() => setMoreOpen(false)}
-              >
-                <CloseIcon />
-              </button>
-            </div>
-            <ul className="more-list">
-              {MORE_ITEMS.map(({ to, label, icon: IconC }) => (
-                <li key={to}>
-                  <NavLink to={to} className="more-link" onClick={() => setMoreOpen(false)}>
-                    <IconC />
-                    <span>{label}</span>
-                    {to === "/settings" && !user.mfa_enabled ? (
-                      <span className="dot" title="Two-step sign-in is off" />
-                    ) : null}
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-            <div className="more-sheet-foot">
-              <div className="theme-switch" role="radiogroup" aria-label="Theme">
-                {THEMES.map(({ value, label, icon: IconC }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={theme === value}
-                    aria-label={label}
-                    className="theme-opt"
-                    onClick={() => setTheme(value)}
-                  >
-                    <IconC />
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-block"
-                onClick={() => {
-                  setMoreOpen(false);
-                  void signOut();
-                }}
-              >
-                <LogoutIcon />
-                <span>Sign out</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <MoreSheet
+          twoStepOff={twoStepOff}
+          theme={theme}
+          onTheme={setTheme}
+          onSignOut={signOut}
+          onClose={() => setMoreOpen(false)}
+        />
       ) : null}
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+    </div>
+  );
+}
+
+function TwoStepOff() {
+  return (
+    <span className="nav-warn">
+      <span className="dot" aria-hidden="true" />
+      Two-step off
+    </span>
+  );
+}
+
+function ThemeSwitch({ theme, onTheme }: { theme: ThemeChoice; onTheme: (next: ThemeChoice) => void }) {
+  return (
+    <div className="theme-switch" role="radiogroup" aria-label="Theme">
+      {THEMES.map(({ value, label, icon: IconC }) => (
+        <button
+          key={value}
+          type="button"
+          role="radio"
+          aria-checked={theme === value}
+          aria-label={label}
+          title={label}
+          className="theme-opt"
+          onClick={() => onTheme(value)}
+        >
+          <IconC />
+          <span>{label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The rest of the menu on a phone. */
+function MoreSheet({
+  twoStepOff,
+  theme,
+  onTheme,
+  onSignOut,
+  onClose,
+}: {
+  twoStepOff: boolean;
+  theme: ThemeChoice;
+  onTheme: (next: ThemeChoice) => void;
+  onSignOut: () => void;
+  onClose: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const onKeyDown = useFocusTrap(panel, onClose);
+  return (
+    <div
+      className="scrim"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        id="more-drawer"
+        ref={panel}
+        className="more-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="More pages"
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+      >
+        <div className="row-between">
+          <h2>More</h2>
+          <button type="button" className="icon-btn" aria-label="Close menu" onClick={onClose}>
+            <CloseIcon />
+          </button>
+        </div>
+        <ul className="more-list">
+          {MORE_ITEMS.map(({ to, label, icon: IconC }) => (
+            <li key={to}>
+              <NavLink to={to} className="more-link" onClick={onClose}>
+                <IconC />
+                <span>{label}</span>
+                {to === "/settings" && twoStepOff ? <TwoStepOff /> : null}
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+        <div className="more-sheet-foot">
+          <ThemeSwitch theme={theme} onTheme={onTheme} />
+          <button
+            type="button"
+            className="btn btn-secondary btn-block"
+            onClick={() => {
+              onClose();
+              onSignOut();
+            }}
+          >
+            <LogoutIcon />
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

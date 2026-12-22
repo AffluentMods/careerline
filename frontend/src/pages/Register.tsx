@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { AuthLayout } from "../components/AuthLayout";
+import { ServerDown } from "../components/ServerDown";
 import { Button, Field, FullPageLoader, Notice } from "../components/ui";
 import { api, errorMessage } from "../lib/api";
-import { useAuthStatus, useRefreshAuth } from "../lib/auth";
+import { useAuthStatus, useSignedIn } from "../lib/auth";
+import { safeNext, withNext } from "../lib/next";
 import { SsoButton } from "./Login";
 
 const MIN_PASSWORD = 12;
 
 export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
   const status = useAuthStatus();
-  const refresh = useRefreshAuth();
+  const signedIn = useSignedIn();
+  const [params] = useSearchParams();
+  const next = safeNext(params.get("next"));
   // Where to go once the refreshed auth status shows we are signed in.
   const [afterSignup, setAfterSignup] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -22,9 +26,10 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
   const [busy, setBusy] = useState(false);
 
   if (status.isPending) return <FullPageLoader />;
-  if (status.data?.session === "active") return <Navigate to={afterSignup ?? "/"} replace />;
-  if (status.data && !status.data.registration_open) return <Navigate to="/login" replace />;
-  if (firstRun && status.data?.has_users) return <Navigate to="/register" replace />;
+  if (!status.data) return <ServerDown query={status} />;
+  if (status.data.session === "active") return <Navigate to={afterSignup ?? next} replace />;
+  if (!status.data.registration_open) return <Navigate to={withNext("/login", next)} replace />;
+  if (firstRun && status.data.has_users) return <Navigate to="/register" replace />;
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -43,8 +48,8 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
         method: "POST",
         body: { email, password, display_name: name },
       });
-      setAfterSignup(firstRun ? "/settings/security?welcome=1" : "/");
-      await refresh();
+      setAfterSignup(firstRun ? "/settings/security?welcome=1" : next);
+      await signedIn();
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -62,7 +67,7 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
       footer={
         firstRun ? null : (
           <span>
-            Already have an account? <Link to="/login">Sign in</Link>
+            Already have an account? <Link to={withNext("/login", next)}>Sign in</Link>
           </span>
         )
       }
@@ -111,7 +116,7 @@ export function RegisterPage({ firstRun = false }: { firstRun?: boolean }) {
         <Button type="submit" busy={busy} className="btn-block">
           {firstRun ? "Create owner account" : "Create account"}
         </Button>
-        {firstRun && status.data?.sso?.enabled ? (
+        {firstRun && status.data.sso?.enabled ? (
           <>
             <p className="auth-or small">or</p>
             <SsoButton status={status.data} />

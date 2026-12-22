@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { LoadError, StaleNotice } from "../../components/Load";
 import { Menu } from "../../components/Menu";
 import { PageHead } from "../../components/PageHead";
 import { ReadyRows } from "../../components/ReadyRows";
 import { Button, Checkbox, ConfirmRow, FullPageLoader, Notice, SlideDrawer } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
-import { useFollowUps } from "../../lib/followups";
+import { useQuiet } from "../../lib/followups";
 import { webHref } from "../../lib/links";
 import { useReady } from "../../lib/ready";
+import { useReminderActions } from "../../lib/reminders";
 import {
   CLOSED_STAGES,
   dueInWords,
@@ -41,17 +43,17 @@ export function ApplicationPage() {
   const { id = "" } = useParams();
   const detail = useApplication(id);
   if (detail.isPending) return <FullPageLoader />;
-  if (detail.isError) {
+  if (!detail.data) {
     return (
       <div className="page">
         <Link to="/tracker/board" className="back-link">
           Back to tracker
         </Link>
-        <Notice>{errorMessage(detail.error)}</Notice>
+        <LoadError error={detail.error} onRetry={detail.refetch} />
       </div>
     );
   }
-  return <ApplicationView key={id} detail={detail.data} />;
+  return <ApplicationView key={id} detail={detail.data} notice={<StaleNotice query={detail} />} />;
 }
 
 /** The stages in order, each with the day it was reached. */
@@ -98,7 +100,7 @@ export function nextReminder(reminders: Reminder[]): Reminder | null {
 
 type Panel = "description" | "edit" | "people" | "reminders" | "offer" | "files";
 
-function ApplicationView({ detail }: { detail: ApplicationDetail }) {
+function ApplicationView({ detail, notice }: { detail: ApplicationDetail; notice: ReactNode }) {
   const app = detail.application;
   const m = useTrackerMutations();
   const navigate = useNavigate();
@@ -175,6 +177,7 @@ function ApplicationView({ detail }: { detail: ApplicationDetail }) {
       />
       <StagePath detail={detail} />
       <div className="stack app-notes">
+        {notice}
         {notes}
         {deleting ? (
           <ConfirmRow
@@ -260,10 +263,8 @@ function ApplicationView({ detail }: { detail: ApplicationDetail }) {
           initial={app}
           submitLabel="Save application"
           onCancel={close}
-          onSubmit={async (body) => {
-            await m.updateApplication.mutateAsync({ id: app.id, body });
-            close();
-          }}
+          onSubmit={(body) => m.updateApplication.mutateAsync({ id: app.id, body })}
+          onSaved={close}
         />
       </SlideDrawer>
       <SlideDrawer open={panel === "people"} title="People" subtitle={app.title} onClose={close}>
@@ -280,22 +281,19 @@ function ApplicationView({ detail }: { detail: ApplicationDetail }) {
       >
         {detail.offer ? <Link to="/tracker/offers">Compare offers</Link> : null}
         <OfferForm
+          applicationId={app.id}
           initial={detail.offer}
           defaultCurrency={app.currency}
           onCancel={close}
-          onSubmit={async (body) => {
-            await m.saveOffer.mutateAsync({ applicationId: app.id, body });
-            close();
-          }}
+          onSubmit={(body) => m.saveOffer.mutateAsync({ applicationId: app.id, body })}
         />
       </SlideDrawer>
       <SlideDrawer open={panel === "files"} title="Files" subtitle="Encrypted on your server." onClose={close}>
         <ul className="rows tight">
           {detail.attachments.map((f) => (
-            <FileRow key={f.id} file={f} onDelete={() => m.deleteAttachment.mutate(f.id)} />
+            <FileRow key={f.id} file={f} />
           ))}
         </ul>
-        {m.deleteAttachment.error ? <Notice>{errorMessage(m.deleteAttachment.error)}</Notice> : null}
       </SlideDrawer>
     </div>
   );
@@ -347,20 +345,16 @@ function detailsText({ application: a }: ApplicationDetail): string {
 /** The one thing to do next: a reminder, a follow-up, or what the stage calls for. */
 function NextStep({ detail, onOffer }: { detail: ApplicationDetail; onOffer: () => void }) {
   const app = detail.application;
-  const m = useTrackerMutations();
+  const reminders = useReminderActions();
   const ready = useReady({ applicationId: app.id });
-  const quiet = useFollowUps().data?.find((q) => q.application_id === app.id) ?? null;
+  const quiet = useQuiet().data?.find((q) => q.application_id === app.id) ?? null;
   const [writing, setWriting] = useState(false);
   if (CLOSED_STAGES.includes(app.stage)) return null;
 
-  const reminder = nextReminder(detail.reminders);
+  const reminder = nextReminder(detail.reminders.filter((r) => !reminders.isGone(r.id)));
   const prep = ready.items.find((i) => i.key === "prep")!;
   const done = reminder ? (
-    <Button
-      variant="secondary"
-      busy={m.updateReminder.isPending}
-      onClick={() => m.updateReminder.mutate({ id: reminder.id, body: { done: true } })}
-    >
+    <Button variant="secondary" busy={reminders.busy} onClick={() => reminders.setDone(reminder)}>
       Mark done
     </Button>
   ) : null;
@@ -381,7 +375,7 @@ function NextStep({ detail, onOffer }: { detail: ApplicationDetail; onOffer: () 
         Prepare questions
       </Button>
     );
-  } else if (quiet && (!reminder || reminder.kind === "follow_up")) {
+  } else if (quiet && (!reminder || (reminder.kind === "follow_up" && reminder.due_on <= localToday()))) {
     title ||= `Follow up with ${app.company || "them"}`;
     text ||= `Quiet for ${quiet.days_quiet} days`;
     action = <Button onClick={() => setWriting(true)}>Draft the note</Button>;
@@ -413,7 +407,6 @@ function NextStep({ detail, onOffer }: { detail: ApplicationDetail; onOffer: () 
         <div className="next-lead">Next step</div>
         <h2>{title}</h2>
         <p>{text}</p>
-        {m.updateReminder.error ? <p className="text-danger">{errorMessage(m.updateReminder.error)}</p> : null}
         {ready.error ? <p className="text-danger">{errorMessage(ready.error)}</p> : null}
       </div>
       <div className="row next-actions">
@@ -426,35 +419,51 @@ function NextStep({ detail, onOffer }: { detail: ApplicationDetail; onOffer: () 
 }
 
 function RemindersPanel({ detail }: { detail: ApplicationDetail }) {
-  const m = useTrackerMutations();
+  const actions = useReminderActions();
   const today = localToday();
   const [adding, setAdding] = useState(!detail.reminders.length);
-  const error = m.updateReminder.error ?? m.deleteReminder.error;
+  const [editing, setEditing] = useState<string | null>(null);
+  const reminders = detail.reminders.filter((r) => !actions.isGone(r.id));
   return (
     <>
-      {error ? <Notice>{errorMessage(error)}</Notice> : null}
-      {detail.reminders.length ? (
+      {reminders.length ? (
         <ul className="rows tight">
-          {detail.reminders.map((r) => (
-            <li key={r.id}>
-              <div className="grow">
-                <Checkbox
-                  checked={Boolean(r.done_at)}
-                  onChange={(e) => m.updateReminder.mutate({ id: r.id, body: { done: e.target.checked } })}
-                  label={r.title}
-                  hint={r.done_at ? "Done" : formatDue(r, today)}
-                />
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={`Delete reminder ${r.title}`}
-                onClick={() => m.deleteReminder.mutate(r.id)}
-              >
-                Delete
-              </Button>
-            </li>
-          ))}
+          {reminders.map((r) =>
+            editing === r.id ? (
+              <li key={r.id}>
+                <div className="grow panel">
+                  <ReminderForm applicationId={detail.application.id} reminder={r} onDone={() => setEditing(null)} />
+                </div>
+              </li>
+            ) : (
+              <li key={r.id}>
+                <div className="grow">
+                  <Checkbox
+                    checked={Boolean(r.done_at)}
+                    onChange={(e) => actions.setDone(r, e.target.checked)}
+                    label={r.title}
+                    hint={r.done_at ? "Done" : formatDue(r, today)}
+                  />
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Edit reminder ${r.title}`}
+                  onClick={() => setEditing(r.id)}
+                >
+                  Edit
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Delete reminder ${r.title}`}
+                  onClick={() => actions.remove(r)}
+                >
+                  Delete
+                </Button>
+              </li>
+            ),
+          )}
         </ul>
       ) : null}
       {adding ? (
