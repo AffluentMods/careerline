@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -51,6 +52,10 @@ class AiSettings(Timestamps, Base):
     redact_pii: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     auto_score: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     monthly_budget_cents: Mapped[int | None] = mapped_column(Integer)
+    # What the user says their models cost, in dollars per million tokens. Used for models
+    # CareerLine has no price for (see pricing.py), so budgets work with any endpoint.
+    price_input_per_mtok: Mapped[float | None] = mapped_column(Float)
+    price_output_per_mtok: Mapped[float | None] = mapped_column(Float)
 
 
 class AiRun(UUIDPk, Base):

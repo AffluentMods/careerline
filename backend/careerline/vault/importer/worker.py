@@ -14,11 +14,11 @@ import json
 import re
 import sys
 
+from careerline.vault.textclean import clean_text
+
 MAX_PAGES = 10
 MAX_CHARS = 100_000
 MAX_MEMORY = 512 * 1024 * 1024
-
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def _limit_memory() -> None:
@@ -92,7 +92,7 @@ def _pdf_lines(data: bytes) -> list[str]:
 def clean(lines: list[str]) -> str:
     out: list[str] = []
     for line in lines:
-        line = _CONTROL.sub("", line.replace("\t", " ").replace("\u00a0", " "))
+        line = clean_text(line.replace("\t", " ").replace("\u00a0", " "))
         line = re.sub(r" {2,}", "  ", line).strip()
         out.append(line)
     text = "\n".join(out)

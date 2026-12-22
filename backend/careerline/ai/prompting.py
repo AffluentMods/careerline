@@ -53,15 +53,41 @@ def untrusted(kind: str, text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
 # --- redaction ---------------------------------------------------------------------------
 
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+")
-_PHONE = re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\w)")
+_PHONE = re.compile(
+    r"(?<![\w$.])(?:"
+    r"\+\d(?:[\s().-]{0,2}\d){7,14}"  # +44 20 7946 0958
+    r"|(?:1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]?\d{4}"  # (555)123-4567
+    r"|1?[2-9]\d{9}"  # 5551234567
+    r"|\(?0\d{2,4}\)?[\s-]\d{3,4}[\s-]?\d{3,4}"  # 020 7946 0958
+    r")(?!\w)"
+)
 _STREET = re.compile(
     r"\b\d{1,6}\s+(?:[A-Z][a-z]+\s){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|"
     r"Drive|Dr|Way|Court|Ct|Place|Pl|Terrace|Parkway|Pkwy)\b\.?"
 )
 
 
-def redact(text: str) -> str:
+def private_pattern(*, phone: str = "", address: str = "") -> re.Pattern[str] | None:
+    """Matches the user's own phone number and address however they are punctuated, so they
+    are removed even in a format the general patterns don't know."""
+    options = []
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) >= 7:
+        local = digits[-10:]
+        options.append(r"(?<!\d)\+?(?:\d[\s().-]*){0,3}" + r"[\s().-]*".join(local) + r"(?!\d)")
+    for part in {address, address.split(",", 1)[0], *address.splitlines()}:
+        words = part.replace(",", " ").split()
+        # A whole street line. A lone town or state name is no secret and is often needed.
+        if len(words) >= 2 and re.search(r"\d", part):
+            options.append(r"(?<!\w)" + r"[\s,]+".join(map(re.escape, words)) + r"(?!\w)")
+    options.sort(key=len, reverse=True)
+    return re.compile("|".join(options), re.I) if options else None
+
+
+def redact(text: str, private: re.Pattern[str] | None = None) -> str:
     """Remove emails, phone numbers, and street addresses before text leaves the server."""
+    if private is not None:
+        text = private.sub("[private detail removed]", text)
     text = _EMAIL.sub("[email removed]", text)
     text = _PHONE.sub("[phone removed]", text)
     return _STREET.sub("[address removed]", text)

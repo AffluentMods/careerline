@@ -128,6 +128,8 @@ class StageIn(Strict):
     note: Body = ""
     # The browser's local date, used to fill in applied_on when moving to Applied.
     today: date | None = None
+    # Save a PDF of each of these documents on the application: "what I sent".
+    document_ids: Annotated[list[uuid.UUID], Field(max_length=5)] = Field(default_factory=list)
 
 
 class DueItem(BaseModel):
@@ -213,6 +215,7 @@ class AttachmentOut(BaseModel):
     filename: str
     mime: str
     size_bytes: int
+    sent_copy: bool
     created_at: datetime
 
 

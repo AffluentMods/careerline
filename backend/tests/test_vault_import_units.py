@@ -13,8 +13,9 @@ from careerline.vault.importer.guards import (
     clean_filename,
     sniff,
 )
-from careerline.vault.importer.parse import PLACEHOLDER_TITLE, parse_resume
+from careerline.vault.importer.parse import PLACEHOLDER_SCHOOL, PLACEHOLDER_TITLE, parse_resume
 from careerline.vault.schemas import parse_data
+from careerline.vault.textclean import clean_text
 
 
 def _by_kind(text: str) -> dict[str, list[dict[str, object]]]:
@@ -224,3 +225,78 @@ def test_parse_docx_end_to_end() -> None:
     ]
     skills = [d.data["name"] for d in parsed.drafts if d.kind == "skill"]
     assert skills == ["Windows", "Active Directory", "Networking", "Ticketing"]
+
+
+def test_degree_above_its_school() -> None:
+    text = (
+        "X Y\nEDUCATION\nB.S. in Biology\nExample State University\n2015\n"
+        "M.S. in Chemistry\nExample Tech College\n2017"
+    )
+    got = [(d["credential"], d["institution"], d.get("end")) for d in _by_kind(text)["education"]]
+    assert got == [
+        ("B.S.", "Example State University", "2015"),
+        ("M.S.", "Example Tech College", "2017"),
+    ]
+
+
+def test_schools_and_degrees_on_shared_lines() -> None:
+    text = (
+        "X Y\nEDUCATION\nExample State University, B.S. in Biology, 2015\n"
+        "University of Exampleton, North Campus\nB.S. in Physics 2010\nM.S. in Physics 2012"
+    )
+    got = [(d["credential"], d["institution"]) for d in _by_kind(text)["education"]]
+    assert got == [
+        ("B.S.", "Example State University"),
+        ("B.S.", "University of Exampleton, North Campus"),
+        ("M.S.", "University of Exampleton, North Campus"),
+    ]
+
+
+def test_degree_without_a_school_gets_a_placeholder() -> None:
+    (only,) = _by_kind("X Y\nEDUCATION\nB.S. in Biology, 2015")["education"]
+    assert only["institution"] == PLACEHOLDER_SCHOOL and only["credential"] == "B.S."
+    assert parse_data("education", only)
+
+
+def test_dates_above_the_title() -> None:
+    text = (
+        "X Y\nEXPERIENCE\nJan 2020 - Present\nSecurity Analyst\nContoso\n"
+        "- Watched alerts and wrote reports for every finding in the queue\n"
+        "Mar 2010 - 2012\nFabrikam\nHelp Desk Technician\n- Answered calls"
+    )
+    roles = [(d["title"], d["employer"], d["start"]) for d in _by_kind(text)["role"]]
+    assert roles == [
+        ("Security Analyst", "Contoso", "2020-01"),
+        ("Help Desk Technician", "Fabrikam", "2010-03"),
+    ]
+
+
+def test_an_employer_line_is_not_part_of_the_bullet_above() -> None:
+    text = (
+        "X Y\nEXPERIENCE\nSecurity Analyst, Contoso 2020 - 2022\n"
+        "- Watched alerts across the whole estate and wrote detailed reports for every finding\n"
+        "Northwind Trading Riverton Branch\nAnalyst 2017 - 2019\n- Did the filing"
+    )
+    kinds = _by_kind(text)
+    assert [r["title"] for r in kinds["role"]] == ["Security Analyst", "Analyst"]
+    assert kinds["role"][1]["employer"] == "Northwind Trading Riverton Branch"
+    texts = [str(d["text"]) for k in ("achievement", "responsibility") for d in kinds.get(k, [])]
+    assert not any("Northwind" in t for t in texts)
+
+
+def test_expired_certifications_and_dotted_skills() -> None:
+    kinds = _by_kind(
+        "X Y\nCERTIFICATIONS\nCISSP, ISC2, expired 2020\nSecurity+ (CompTIA) 2018 - 2021\n"
+        "CCNA, expires 2099\nSKILLS\n.NET, Python, Node.js."
+    )
+    got = {d["name"]: (d["status"], d.get("expires_on")) for d in kinds["certification"]}
+    assert got == {
+        "CISSP": ("expired", "2020"),
+        "Security+": ("expired", "2021"),
+        "CCNA": ("earned", "2099"),
+    }
+    assert [d["name"] for d in kinds["skill"]] == [".NET", "Python", "Node.js"]
+
+
+def test_extracted_text_is_always_storable() -> None:
+    assert clean_text("a\x00b\ud800c\x0bd\x07\n\te\x9f") == "abc d\n\te"

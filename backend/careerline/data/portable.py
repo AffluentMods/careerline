@@ -36,6 +36,7 @@ from careerline import __version__, model_registry
 from careerline.config import Settings
 from careerline.data.codec import DecodeError, decode, encode
 from careerline.db import Base
+from careerline.discovery.normalize import fingerprint, place_of, variant
 from careerline.models import User
 from careerline.security import contexts
 from careerline.security.crypto import CryptoError, FieldCipher
@@ -339,6 +340,8 @@ async def import_user(
                 )
             if table.name == "ai_settings" and prepared:
                 notes.append("Re-enter your AI provider's API key in Settings \u2192 AI.")
+            if table.name == "job_postings" and not any("reopened_at" in r for r in rows):
+                _refingerprint(prepared)
             await _insert(db, table, prepared)
             counts[table.name] = len(prepared)
         return {"imported": counts, "notes": notes, "from_version": manifest.get("app_version")}
@@ -444,6 +447,20 @@ def _is_json(col: Any) -> bool:
     from sqlalchemy.types import JSON
 
     return isinstance(col.type, JSON | JSONB)
+
+
+def _refingerprint(rows: list[dict[str, Any]]) -> None:
+    """Exports from before migration 0015 have fingerprints of the old kind, which would bring
+    every job in a second time at the next check. The same rules as that migration."""
+    used: set[str] = set()
+    for r in sorted(rows, key=lambda r: (str(r.get("first_seen_at") or ""), str(r["id"]))):
+        location = r.get("location") or ""
+        base = fingerprint(r.get("company") or "", r.get("title") or "", location)
+        region = place_of(location)[1]
+        choices = [base, variant(base, f"region:{region}")] if region else [base]
+        choices.append(variant(base, f"row:{r['id']}"))
+        r["fingerprint"] = next(c for c in choices if c not in used)
+        used.add(r["fingerprint"])
 
 
 async def _insert(db: AsyncSession, table: Table, rows: list[dict[str, Any]]) -> None:

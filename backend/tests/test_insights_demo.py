@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
+from sqlalchemy import update
 
 from careerline import db
 from careerline.config import Settings
 from careerline.demo import DEMO_EMAIL, DEMO_PASSWORD, seed_demo
-from careerline.insights.service import AppFacts, summarize
+from careerline.insights.service import AppFacts, load, summarize
 from careerline.net import FetchError, OfflineFetcher
 from careerline.security.crypto import FieldCipher
+from careerline.tracker.models import ApplicationEvent
+from tests.test_calendar import set_zone
 
 TODAY = date(2026, 11, 4)
 
@@ -158,3 +162,31 @@ async def test_demo_mode(
 async def test_offline_fetcher_refuses_everything() -> None:
     with pytest.raises(FetchError, match="demo mode"):
         await OfflineFetcher().get("https://example.com/")
+
+
+async def test_response_times_come_from_real_answers(user_client: httpx.AsyncClient) -> None:
+    c = user_client
+    uid, _ = await set_zone("America/New_York")
+    apps = "/api/v1/tracker/applications"
+
+    async def add(title: str, stage: str) -> str:
+        body = {"title": title, "stage": stage, "applied_on": "2026-10-01"}
+        return str((await c.post(apps, json=body)).json()["id"])
+
+    # Typed in after the fact: nobody knows when the employer answered.
+    late = await add("Entered late", "screening")
+    await c.post(f"{apps}/{late}/stage", json={"stage": "interviewing"})
+    real = await add("Tracked", "applied")
+    await c.post(f"{apps}/{real}/stage", json={"stage": "screening"})
+    async for session in db.get_db():
+        # 02:00 UTC on the 9th is still the evening of the 8th in New York.
+        await session.execute(
+            update(ApplicationEvent)
+            .where(ApplicationEvent.application_id == uuid.UUID(real))
+            .where(ApplicationEvent.data["to"].astext == "screening")
+            .values(occurred_at=datetime(2026, 10, 9, 2, tzinfo=UTC))
+        )
+        await session.commit()
+        facts = {f.stage: f for f in await load(session, uid, None)}
+        assert facts["interviewing"].first_response is None and facts["interviewing"].answered
+        assert facts["screening"].first_response == date(2026, 10, 8)

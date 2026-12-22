@@ -22,7 +22,10 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
+    model_validator,
 )
+
+from careerline.vault.textclean import clean_value
 
 Kind = Literal[
     "role",
@@ -79,6 +82,11 @@ UrlReq = Annotated[
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_control_characters(cls, value: Any) -> Any:
+        return clean_value(value) if isinstance(value, dict) else value
 
 
 # --- per-kind data ---------------------------------------------------------------------

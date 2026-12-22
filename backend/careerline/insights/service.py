@@ -7,7 +7,8 @@ Definitions (also shown in the UI):
   Offer, Accepted, or Rejected. Withdrawing yourself is not a response.
 - Positive response: Screening or further.
 - Time to response: days from the applied date to the first stage change that counts as
-  a response. Applications created directly at a later stage have no measurable time.
+  a response. Applications added at a later stage have no measurable time: the day you
+  typed one in isn't the day the employer answered.
 """
 
 from __future__ import annotations
@@ -16,11 +17,12 @@ import statistics
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from careerline.localtime import user_zone
 from careerline.tracker.models import Application, ApplicationEvent
 
 FUNNEL = ("applied", "screening", "interviewing", "offer", "accepted")
@@ -39,6 +41,8 @@ class AppFacts:
     applied_on: date | None
     reached: set[str] = field(default_factory=set)
     first_response: date | None = None
+    # Whether the first response has been seen, even when its day isn't known.
+    answered: bool = False
 
     @property
     def furthest(self) -> int:
@@ -65,9 +69,10 @@ class AppFacts:
 
 
 async def load(db: AsyncSession, user_id: uuid.UUID, since: date | None) -> list[AppFacts]:
+    zone = await user_zone(db, user_id)
     stmt = select(Application).where(Application.user_id == user_id)
     if since is not None:
-        start = datetime.combine(since, time.min, tzinfo=UTC)
+        start = datetime.combine(since, time.min, tzinfo=zone)
         stmt = stmt.where(
             or_(
                 Application.applied_on >= since,
@@ -101,8 +106,11 @@ async def load(db: AsyncSession, user_id: uuid.UUID, since: date | None) -> list
         if not isinstance(to, str):
             continue
         f.reached.add(to)
-        if to in RESPONSE and f.first_response is None:
-            f.first_response = occurred_at.date()
+        if to not in RESPONSE or f.answered:
+            continue
+        f.answered = True
+        if data.get("from") is not None:
+            f.first_response = occurred_at.astimezone(zone).date()
     return list(facts.values())
 
 
@@ -169,14 +177,14 @@ def summarize(facts: list[AppFacts], today: date) -> dict[str, object]:
             if start in weekly:
                 weekly[start] += 1
 
-    buckets = {"Within a week": 0, "1\u20132 weeks": 0, "2\u20134 weeks": 0, "Over 4 weeks": 0}
+    buckets = {"Within a week": 0, "1 to 2 weeks": 0, "2 to 4 weeks": 0, "Over 4 weeks": 0}
     for d in days:
         key = (
             "Within a week"
             if d < 7
-            else "1\u20132 weeks"
+            else "1 to 2 weeks"
             if d < 14
-            else "2\u20134 weeks"
+            else "2 to 4 weeks"
             if d < 28
             else "Over 4 weeks"
         )

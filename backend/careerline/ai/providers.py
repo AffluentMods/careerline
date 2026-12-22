@@ -23,7 +23,7 @@ from typing import Any, Literal
 import anthropic
 import httpx
 
-from careerline.net import FetchError, SafeFetcher
+from careerline.net import FetchError, FetchResult, SafeFetcher
 
 Effort = Literal["low", "medium", "high"]
 
@@ -59,8 +59,11 @@ class AiError(Exception):
 
 
 class AiRefused(AiError):
-    def __init__(self) -> None:
+    """``completion`` holds what the provider still charged for."""
+
+    def __init__(self, completion: Completion | None = None) -> None:
         super().__init__("refused", "The model declined this request.")
+        self.completion = completion
 
 
 @dataclass
@@ -241,8 +244,6 @@ class AnthropicProvider(Provider):
             if self._http_client is None:  # only close what we created
                 await client.close()
 
-        if response.stop_reason == "refusal":
-            raise AiRefused()
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         for block in response.content:
@@ -258,7 +259,7 @@ class AnthropicProvider(Provider):
             + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
             + (getattr(usage, "cache_read_input_tokens", 0) or 0)
         )
-        return Completion(
+        completion = Completion(
             text="".join(text_parts),
             tool_calls=calls,
             input_tokens=input_tokens,
@@ -267,9 +268,25 @@ class AnthropicProvider(Provider):
             stop_reason=str(response.stop_reason or ""),
             native=[b.to_dict() for b in response.content],
         )
+        if response.stop_reason == "refusal":
+            raise AiRefused(completion)
+        return completion
 
 
 # --- OpenAI-compatible ----------------------------------------------------------------------
+
+
+def _reply(name: str, result: FetchResult) -> dict[str, Any]:
+    """The JSON object in a reply. Error pages from a proxy in between are often HTML."""
+    try:
+        data = result.json() if result.body else {}
+    except ValueError:
+        data = None
+    if result.status >= 400:
+        raise _http_error(name, result.status, data)
+    if not isinstance(data, dict):
+        raise AiError("bad_response", f"{name} sent a reply that isn't JSON.", retryable=True)
+    return data
 
 
 def _http_error(name: str, status: int, body: Any) -> AiError:
@@ -367,9 +384,7 @@ class OpenAICompatibleProvider(Provider):
             )
         except FetchError as exc:
             raise AiError("unreachable", exc.message, retryable=exc.code == "timeout") from None
-        data = result.json() if result.body else {}
-        if result.status >= 400:
-            raise _http_error("The AI endpoint", result.status, data)
+        data = _reply("The AI endpoint", result)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         calls = []
@@ -386,10 +401,8 @@ class OpenAICompatibleProvider(Provider):
                     arguments=args if isinstance(args, dict) else {},
                 )
             )
-        if choice.get("finish_reason") == "content_filter":
-            raise AiRefused()
         usage = data.get("usage") or {}
-        return Completion(
+        completion = Completion(
             text=message.get("content") or "",
             tool_calls=calls,
             input_tokens=int(usage.get("prompt_tokens") or 0),
@@ -397,6 +410,9 @@ class OpenAICompatibleProvider(Provider):
             model=str(data.get("model") or model),
             stop_reason=str(choice.get("finish_reason") or ""),
         )
+        if completion.stop_reason == "content_filter":
+            raise AiRefused(completion)
+        return completion
 
 
 # --- Ollama -----------------------------------------------------------------------------------
@@ -464,9 +480,7 @@ class OllamaProvider(Provider):
                 f"Couldn't reach Ollama: {exc.message}",
                 retryable=exc.code == "timeout",
             ) from None
-        data = result.json() if result.body else {}
-        if result.status >= 400:
-            raise _http_error("Ollama", result.status, data)
+        data = _reply("Ollama", result)
         message = data.get("message") or {}
         calls = [
             ToolCall(

@@ -85,3 +85,11 @@ def test_profile_email_validation() -> None:
     assert ProfileIn(email="").email == ""
     with pytest.raises(ValueError, match="email"):
         ProfileIn(email="not-an-email")
+
+
+def test_control_characters_are_dropped_everywhere() -> None:
+    data = {"text": "Cut\x00 clicks\x07", "metric": {"value": "4\x01%", "context": "a\x0bweek"}}
+    got = parse_data("achievement", data)
+    assert got["text"] == "Cut clicks"
+    assert got["metric"]["value"] == "4%" and got["metric"]["context"] == "a week"
+    assert ProfileIn(full_name="Jordan\x00 Rivera").full_name == "Jordan Rivera"

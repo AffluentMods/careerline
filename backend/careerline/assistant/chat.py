@@ -4,14 +4,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from careerline.ai.prompting import load_prompt, redact, untrusted
+from careerline.ai.prompting import load_prompt, untrusted
 from careerline.ai.providers import ToolCall, Turn
 from careerline.ai.service import AiClient, chat_step
 from careerline.assistant.models import ChatMessage, Conversation, PendingAction
@@ -62,9 +62,10 @@ async def history(db: AsyncSession, conv: Conversation) -> list[ChatMessage]:
     )
     if len(rows) > MAX_HISTORY:
         # Start at a user message so tool calls and their results stay paired.
-        rows = rows[-MAX_HISTORY:]
-        while rows and rows[0].role != "user":
-            rows.pop(0)
+        asked = [i for i, m in enumerate(rows) if m.role == "user"]
+        # One question can lead to a lot of tool calls: always keep the latest one whole.
+        start = next((i for i in asked if i >= len(rows) - MAX_HISTORY), asked[-1] if asked else 0)
+        rows = rows[start:]
     return rows
 
 
@@ -131,18 +132,7 @@ async def send(
     specs = [t.spec() for t in TOOLS.values()]
     for _step in range(MAX_STEPS):
         turns = [_turn(m) for m in await history(db, conv)]
-        if ai.hosted and ai.settings.redact_pii:
-            turns = [
-                Turn(
-                    role=t.role,
-                    text=redact(t.text),
-                    tool_calls=t.tool_calls,
-                    tool_call_id=t.tool_call_id,
-                    is_error=t.is_error,
-                    native=t.native,
-                )
-                for t in turns
-            ]
+        turns = [replace(t, text=ai.clean(t.text)) for t in turns]
         completion = await chat_step(
             ai,
             feature="assistant",
@@ -211,7 +201,7 @@ async def _run_tool(
         if tool.read is not None:
             return as_json(await tool.read(db, conv.user_id, args, today)), tool.name
         assert tool.describe is not None  # noqa: S101
-        summary = await tool.describe(db, conv.user_id, args)
+        proposal = await tool.describe(db, conv.user_id, args)
     except ToolError as exc:
         return as_json({"error": str(exc)}), tool.name
     action = PendingAction(
@@ -220,14 +210,15 @@ async def _run_tool(
         tool_call_id=call.id,
         tool=tool.name,
         arguments=args.model_dump(mode="json"),
-        summary=summary[:500],
+        summary=proposal.summary[:500],
+        details=proposal.details,
     )
     db.add(action)
     await db.flush()
     return as_json(
         {
             "status": "waiting_for_user_confirmation",
-            "proposal": summary,
+            "proposal": proposal.summary,
             "note": "Nothing has changed yet. The user will confirm or reject this in the app.",
         }
     ), tool.name
@@ -250,6 +241,18 @@ async def decide(db: AsyncSession, action: PendingAction, confirm: bool) -> bool
     except ToolError as exc:
         action.status, action.result = "failed", str(exc)[:500]
     return True
+
+
+def details_of(action: PendingAction) -> list[dict[str, str]]:
+    """Everything confirming would save. Proposals from before details were stored show their
+    arguments instead, which are the same words."""
+    if action.details:
+        return action.details
+    return [
+        {"label": key.replace("_", " ").capitalize(), "value": str(value)}
+        for key, value in action.arguments.items()
+        if value not in (None, "") and not key.endswith("_id")
+    ]
 
 
 def display(messages: list[ChatMessage], actions: list[PendingAction]) -> list[dict[str, Any]]:
@@ -278,6 +281,7 @@ def display(messages: list[ChatMessage], actions: list[PendingAction]) -> list[d
                     "id": str(a.id),
                     "role": "action",
                     "text": a.summary,
+                    "details": details_of(a),
                     "status": a.status,
                     "result": a.result,
                     "tool": a.tool,

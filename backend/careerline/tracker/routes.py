@@ -4,16 +4,18 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import delete, func, select, update
 
 from careerline import audit
-from careerline.auth.sessions import DB, CipherDep, CurrentUser, csrf_protect, utcnow
+from careerline.auth.sessions import DB, CipherDep, CurrentUser, SettingsDep, csrf_protect, utcnow
 from careerline.discovery.models import JobPosting
 from careerline.errors import ApiError
-from careerline.tracker import service
+from careerline.localtime import user_today, user_zone
+from careerline.materials import service as materials
+from careerline.tracker import ics, service
 from careerline.tracker.models import (
     OPEN_STAGES,
     STAGES,
@@ -46,10 +48,6 @@ from careerline.tracker.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1/tracker", tags=["tracker"], dependencies=[Depends(csrf_protect)])
-
-
-def _today(value: date | None) -> date:
-    return value or datetime.now(UTC).date()
 
 
 # --- applications --------------------------------------------------------------------------
@@ -180,13 +178,36 @@ async def patch_application(
 
 @router.post("/applications/{application_id}/stage")
 async def change_stage(
-    application_id: uuid.UUID, body: StageIn, auth: CurrentUser, db: DB
+    application_id: uuid.UUID,
+    body: StageIn,
+    request: Request,
+    auth: CurrentUser,
+    db: DB,
+    cipher: CipherDep,
+    settings: SettingsDep,
 ) -> ApplicationOut:
+    """Move an application. ``document_ids`` also saves what you sent, as it is right now."""
     uid = auth.user.id
     app = await service.get_owned(db, Application, uid, application_id)
-    if service.move_stage(db, app, body.stage, body.note, _today(body.today)):
-        await db.commit()
-        await db.refresh(app)
+    today = body.today or await user_today(db, uid)
+    service.move_stage(db, app, body.stage, body.note, today)
+    for doc_id in dict.fromkeys(body.document_ids):
+        doc = await materials.get_document(db, uid, doc_id, lock=True)
+        # A line that needs a look stops everything, the move included: nothing is saved.
+        await materials.attach(
+            db,
+            request,
+            cipher,
+            settings,
+            uid,
+            auth.user.display_name,
+            doc,
+            app,
+            "pdf",
+            sent_copy=True,
+        )
+    await db.commit()
+    await db.refresh(app)
     return service.application_out(app)
 
 
@@ -340,7 +361,7 @@ async def list_offers(auth: CurrentUser, db: DB) -> list[OfferOut]:
 @router.get("/summary")
 async def summary(auth: CurrentUser, db: DB, today: date | None = None) -> TrackerSummary:
     uid = auth.user.id
-    day = _today(today)
+    day = today or await user_today(db, uid)
     stages = {s: 0 for s in STAGES}
     rows = await db.execute(
         select(Application.stage, func.count())
@@ -355,4 +376,25 @@ async def summary(auth: CurrentUser, db: DB, today: date | None = None) -> Track
         open_total=sum(stages[s] for s in OPEN_STAGES),
         overdue=sum(1 for i in items if i.due_on < day),
         due_today=sum(1 for i in items if i.due_on == day),
+    )
+
+
+# --- calendar ----------------------------------------------------------------------------------
+
+
+@router.get("/calendar.ics")
+async def calendar(request: Request, auth: CurrentUser, db: DB) -> Response:
+    """Interviews, reminders, and deadlines from the last 30 days on, for a calendar app."""
+    uid = auth.user.id
+    entries = await ics.entries(db, uid, await user_today(db, uid))
+    text = ics.calendar(entries, await user_zone(db, uid), utcnow())
+    audit.record(db, request, "tracker.calendar_exported", uid, entries=len(entries))
+    await db.commit()
+    return Response(
+        text.encode(),
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="careerline.ics"',
+            "Cache-Control": "no-store",
+        },
     )

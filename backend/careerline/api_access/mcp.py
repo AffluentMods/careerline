@@ -53,6 +53,7 @@ from careerline.discovery.models import JobFilters, JobPosting
 from careerline.discovery.routes import import_one
 from careerline.discovery.schemas import FiltersOut, ImportIn
 from careerline.errors import ApiError
+from careerline.localtime import user_today
 from careerline.models import Story, VaultEntry, VaultProfile
 from careerline.security.ratelimit import check_and_hit
 from careerline.tracker.models import Application
@@ -398,6 +399,7 @@ async def list_my_proposals(ctx: Ctx, _: NoArgs) -> Any:
             "id": str(a.id),
             "tool": a.tool,
             "summary": a.summary,
+            "details": chat.details_of(a),
             "status": a.status,
             "result": a.result or None,
             "proposed_at": a.created_at.isoformat(),
@@ -603,7 +605,7 @@ async def _proposal_conversation(ctx: Ctx) -> Conversation:
 def _proposer(tool: Tool) -> Runner:
     async def run(ctx: Ctx, args: Any) -> Any:
         assert tool.describe is not None  # noqa: S101
-        summary = await tool.describe(ctx.db, ctx.uid, args)
+        proposal = await tool.describe(ctx.db, ctx.uid, args)
         if ctx.auth.full:
             # Full access: no confirmation step. apply() re-validates like a confirmation does.
             assert tool.apply is not None  # noqa: S101
@@ -611,7 +613,7 @@ def _proposer(tool: Tool) -> Runner:
             result = await tool.apply(ctx.db, ctx.uid, args)
             _audit(ctx, tool.name, applied=True)
             await ctx.db.commit()
-            return {"status": "done", "change": summary, "result": result}
+            return {"status": "done", "change": proposal.summary, "result": result}
         if await _pending_count(ctx) >= MAX_PENDING_PER_KEY:
             raise ToolError(
                 f"{MAX_PENDING_PER_KEY} proposals from this key are still waiting. "
@@ -637,7 +639,8 @@ def _proposer(tool: Tool) -> Runner:
             tool_call_id=call_id,
             tool=tool.name,
             arguments=args.model_dump(mode="json"),
-            summary=summary[:500],
+            summary=proposal.summary[:500],
+            details=proposal.details,
         )
         ctx.db.add(action)
         conv.updated_at = datetime.now(UTC)
@@ -647,7 +650,8 @@ def _proposer(tool: Tool) -> Runner:
         return {
             "status": "waiting_for_user_confirmation",
             "proposal_id": str(action.id),
-            "proposal": summary,
+            "proposal": proposal.summary,
+            "details": proposal.details,
             "note": "Nothing has changed yet. The user confirms or rejects this in CareerLine "
             "(Assistant page). Check list_my_proposals for the outcome.",
         }
@@ -703,7 +707,7 @@ async def api_reference(ctx: Ctx, a: ApiReference) -> Any:
             "note": "Call again with path_prefix for the fields of an endpoint. Paths with "
             "{braces} take ids.",
             "endpoints": [
-                f"{method.upper()} {path} — {op.get('summary', '')}"
+                f"{method.upper()} {path}: {op.get('summary', '')}"
                 for path, ops in paths.items()
                 for method, op in ops.items()
                 if method in _HTTP_METHODS
@@ -1119,7 +1123,8 @@ async def mcp(request: Request, db: DB) -> Response:
         return _result(msg_id, {"tools": listed})
     if method == "tools/call":
         assert raw_key is not None  # noqa: S101
-        ctx = Ctx(db=db, request=request, auth=key, today=datetime.now(UTC).date(), raw_key=raw_key)
+        today = await user_today(db, key.user.id)
+        ctx = Ctx(db=db, request=request, auth=key, today=today, raw_key=raw_key)
         result = await _call(ctx, params)
         if result is None:
             return _error(msg_id, -32602, f"Unknown tool: {params.get('name')!r}.")

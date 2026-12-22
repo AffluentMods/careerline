@@ -97,6 +97,7 @@ async def store_attachment(
     mime: str,
     data: bytes,
     event_id: uuid.UUID | None = None,
+    sent_copy: bool = False,
 ) -> Attachment:
     """Encrypt and store a file on an application, within the user's quota. Caller commits."""
     used = await db.scalar(
@@ -119,6 +120,7 @@ async def store_attachment(
         mime=mime,
         size_bytes=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
+        sent_copy=sent_copy,
     )
     attachment.content_enc = cipher.encrypt_bytes(
         data, service.attachment_context(user_id, attachment.id)

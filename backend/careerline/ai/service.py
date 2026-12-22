@@ -10,6 +10,7 @@ calls the model, validates the output against a schema (one retry), and logs an
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -23,11 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline import db as dbmod
 from careerline.ai.models import AiRun, AiSettings
-from careerline.ai.pricing import cost_micros
-from careerline.ai.prompting import load_prompt, redact, strict_schema
+from careerline.ai.pricing import Price, cost_micros, price_for
+from careerline.ai.prompting import load_prompt, private_pattern, redact, strict_schema
 from careerline.ai.providers import (
     LLM_TIMEOUT,
     AiError,
+    AiRefused,
     AnthropicProvider,
     Completion,
     Effort,
@@ -38,6 +40,8 @@ from careerline.ai.providers import (
     Turn,
 )
 from careerline.errors import ApiError
+from careerline.localtime import user_zone
+from careerline.models import VaultProfile
 from careerline.net import SafeFetcher
 from careerline.security import contexts
 from careerline.security.crypto import FieldCipher
@@ -112,10 +116,16 @@ class AiClient:
     user_id: uuid.UUID
     settings: AiSettings
     provider: Provider
+    # The user's own phone number and address, to keep out of what a hosted model sees.
+    private: re.Pattern[str] | None = None
 
     @property
     def hosted(self) -> bool:
         return self.settings.provider in ("anthropic", "openai")
+
+    def clean(self, text: str) -> str:
+        """Text as it may be sent: without contact details, unless the user allows them."""
+        return redact(text, self.private) if self.hosted and self.settings.redact_pii else text
 
 
 async def get_settings(db: AsyncSession, user_id: uuid.UUID) -> AiSettings | None:
@@ -136,16 +146,53 @@ async def client_for(
         cipher.decrypt(settings.api_key_enc, _key_context(user_id)) if settings.api_key_enc else ""
     )
     return AiClient(
-        user_id=user_id, settings=settings, provider=_builder(settings, api_key, allow_private)
+        user_id=user_id,
+        settings=settings,
+        provider=_builder(settings, api_key, allow_private),
+        private=await _private_details(db, user_id, cipher),
     )
+
+
+async def _private_details(
+    db: AsyncSession, user_id: uuid.UUID, cipher: FieldCipher
+) -> re.Pattern[str] | None:
+    profile = await db.get(VaultProfile, user_id)
+    if profile is None:
+        return None
+
+    def read(field: str) -> str:
+        enc = getattr(profile, f"{field}_enc")
+        return cipher.decrypt(enc, contexts.profile(user_id, field)) if enc else ""
+
+    return private_pattern(phone=read("phone"), address=read("address"))
 
 
 def encrypt_key(cipher: FieldCipher, user_id: uuid.UUID, key: str) -> str | None:
     return cipher.encrypt(key, _key_context(user_id)) if key else None
 
 
+def own_price(settings: AiSettings) -> Price | None:
+    """The price the user entered, when they entered both halves."""
+    low, high = settings.price_input_per_mtok, settings.price_output_per_mtok
+    return None if low is None or high is None else (low, high)
+
+
+def prices_known(settings: AiSettings) -> bool:
+    """Is there a price for every model these settings use?"""
+    if settings.provider == "none":
+        return True
+    models = {model_for(settings, feature) for feature in FEATURE_MODEL}
+    return all(price_for(settings.provider, m, own_price(settings)) for m in models)
+
+
+async def month_start(db: AsyncSession, user_id: uuid.UUID) -> datetime:
+    """When the user's calendar month began."""
+    now = datetime.now(UTC).astimezone(await user_zone(db, user_id))
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
 async def month_spend_micros(db: AsyncSession, user_id: uuid.UUID) -> int:
-    start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    start = await month_start(db, user_id)
     total = await db.scalar(
         select(func.coalesce(func.sum(AiRun.cost_micros), 0)).where(
             AiRun.user_id == user_id, AiRun.created_at >= start
@@ -154,7 +201,15 @@ async def month_spend_micros(db: AsyncSession, user_id: uuid.UUID) -> int:
     return int(total or 0)
 
 
-async def _guard(ai: AiClient) -> None:
+async def _guard(ai: AiClient, model: str) -> None:
+    """Before every single request to a model, retries included."""
+    budget = ai.settings.monthly_budget_cents
+    if budget is not None and not price_for(ai.settings.provider, model, own_price(ai.settings)):
+        raise AiError(
+            "price_unknown",
+            f"You set a monthly AI budget, but the price of {model} isn't known. "
+            "Enter its price in Settings → AI, or remove the budget.",
+        )
     async with dbmod.get_sessionmaker()() as log:
         try:
             await check_and_hit(log, f"ai:{ai.user_id}", AI_CALLS_PER_WINDOW, AI_WINDOW)
@@ -163,7 +218,6 @@ async def _guard(ai: AiClient) -> None:
                 "rate_limited", "Too many AI requests. Try again in a few minutes.", retryable=True
             ) from None
         await log.commit()
-        budget = ai.settings.monthly_budget_cents
         if budget is not None and await month_spend_micros(log, ai.user_id) >= budget * 10_000:
             raise AiError(
                 "budget_reached", "This month's AI budget is used up. Raise it in Settings → AI."
@@ -185,6 +239,9 @@ async def _log(
     tokens_in = completion.input_tokens if completion else 0
     tokens_out = completion.output_tokens if completion else 0
     actual_model = completion.model if completion else model
+    own = own_price(ai.settings)
+    # A reply can name its model in a way no price list knows. It was still charged for.
+    priced = actual_model if price_for(ai.settings.provider, actual_model, own) else model
     async with dbmod.get_sessionmaker()() as log:
         log.add(
             AiRun(
@@ -198,7 +255,7 @@ async def _log(
                 error=error[:300],
                 input_tokens=tokens_in,
                 output_tokens=tokens_out,
-                cost_micros=cost_micros(ai.settings.provider, actual_model, tokens_in, tokens_out),
+                cost_micros=cost_micros(ai.settings.provider, priced, tokens_in, tokens_out, own),
                 duration_ms=int((time.monotonic() - started) * 1000),
                 subject=subject or {},
             )
@@ -230,8 +287,7 @@ async def structured[M: BaseModel](
 ) -> M:
     """Render a prompt, call the model with a strict JSON schema, and validate the reply."""
     template = load_prompt(prompt_name)
-    if ai.hosted and ai.settings.redact_pii:
-        values = {k: redact(v) for k, v in values.items()}
+    values = {k: ai.clean(v) for k, v in values.items()}
     system, user = template.render(**values)
     model = model_for(ai.settings, feature)
     if not model:
@@ -239,8 +295,8 @@ async def structured[M: BaseModel](
     schema = strict_schema(schema_model)
     turns = [Turn(role="user", text=user)]
     meta = (template.name, template.version)
-    await _guard(ai)
     for attempt in (1, 2):
+        await _guard(ai, model)
         started = time.monotonic()
         try:
             completion = await ai.provider.complete(
@@ -259,6 +315,7 @@ async def structured[M: BaseModel](
                 model=model,
                 status="refused" if exc.code == "refused" else "error",
                 started=started,
+                completion=exc.completion if isinstance(exc, AiRefused) else None,
                 error=exc.message,
                 subject=subject,
             )
@@ -324,7 +381,7 @@ async def chat_step(
     model = model_for(ai.settings, feature)
     if not model:
         raise AiError("no_model", "Choose a model in Settings → AI.")
-    await _guard(ai)
+    await _guard(ai, model)
     started = time.monotonic()
     try:
         completion = await ai.provider.complete(
@@ -344,6 +401,7 @@ async def chat_step(
             model=model,
             status="refused" if exc.code == "refused" else "error",
             started=started,
+            completion=exc.completion if isinstance(exc, AiRefused) else None,
             error=exc.message,
             subject=subject,
         )
@@ -368,8 +426,10 @@ def to_api_error(exc: AiError) -> ApiError:
         "no_model": 409,
         "no_base_url": 409,
         "budget_reached": 402,
+        "price_unknown": 402,
         "rate_limited": 429,
         "refused": 422,
         "invalid_output": 502,
     }.get(exc.code, 502)
-    return ApiError(status, f"ai_{exc.code}", exc.message)
+    code = exc.code if exc.code == "price_unknown" else f"ai_{exc.code}"
+    return ApiError(status, code, exc.message)

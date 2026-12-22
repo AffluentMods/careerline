@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from careerline import audit
@@ -24,6 +24,8 @@ from careerline.ai.service import (
     encrypt_key,
     model_for,
     month_spend_micros,
+    month_start,
+    prices_known,
     structured,
     to_api_error,
 )
@@ -51,6 +53,9 @@ Endpoint = Annotated[
 ]
 
 
+PerMtok = Annotated[float, Field(ge=0, le=10_000, allow_inf_nan=False)]
+
+
 class AiSettingsIn(Strict):
     provider: Provider
     base_url: Endpoint = ""
@@ -62,18 +67,33 @@ class AiSettingsIn(Strict):
     redact_pii: bool = True
     auto_score: bool = True
     monthly_budget_cents: Annotated[int, Field(ge=0, le=100_000_00)] | None = None
+    # Dollars per million tokens, for models CareerLine has no price for. Leave both out to
+    # keep what's saved; null clears them.
+    price_input_per_mtok: PerMtok | None = None
+    price_output_per_mtok: PerMtok | None = None
+
+    @model_validator(mode="after")
+    def _both_prices(self) -> AiSettingsIn:
+        if (self.price_input_per_mtok is None) != (self.price_output_per_mtok is None):
+            raise ValueError("enter both prices, or neither")
+        return self
 
 
 class AiSettingsOut(BaseModel):
     provider: str
     base_url: str
     has_api_key: bool
+    has_key: bool  # the same as has_api_key
     model_scoring: str
     model_writing: str
     model_chat: str
     redact_pii: bool
     auto_score: bool
     monthly_budget_cents: int | None
+    price_input_per_mtok: float | None = None
+    price_output_per_mtok: float | None = None
+    # Is there a price for every model in use? Without one, a monthly budget can't be kept.
+    price_known: bool
     defaults: dict[str, dict[str, str]]
     default_base_urls: dict[str, str]
     private_endpoints_allowed: bool
@@ -139,6 +159,8 @@ async def _out(
             provider="none",
             base_url="",
             has_api_key=False,
+            has_key=False,
+            price_known=True,
             model_scoring="",
             model_writing="",
             model_chat="",
@@ -151,6 +173,10 @@ async def _out(
         provider=row.provider,
         base_url=row.base_url,
         has_api_key=bool(row.api_key_enc),
+        has_key=bool(row.api_key_enc),
+        price_input_per_mtok=row.price_input_per_mtok,
+        price_output_per_mtok=row.price_output_per_mtok,
+        price_known=prices_known(row),
         model_scoring=row.model_scoring,
         model_writing=row.model_writing,
         model_chat=row.model_chat,
@@ -159,6 +185,12 @@ async def _out(
         monthly_budget_cents=row.monthly_budget_cents,
         **base,
     )
+
+
+def _endpoint_of(provider: str, base_url: str) -> tuple[str, str]:
+    """Where a key would be sent. Anthropic's address is fixed."""
+    address = "" if provider == "anthropic" else base_url or DEFAULT_BASE_URL.get(provider, "")
+    return provider, address
 
 
 @router.get("/settings")
@@ -177,7 +209,8 @@ async def put_ai_settings(
     if row is None:
         row = AiSettings(user_id=uid)
         db.add(row)
-    previous = row.provider
+    previous = row.provider or "none"
+    moved = _endpoint_of(previous, row.base_url or "") != _endpoint_of(body.provider, body.base_url)
     for key in (
         "provider",
         "base_url",
@@ -191,6 +224,12 @@ async def put_ai_settings(
         setattr(row, key, getattr(body, key))
     if body.api_key is not None:
         row.api_key_enc = encrypt_key(cipher, uid, body.api_key)
+    elif moved:
+        # A key belongs to the service it was made for. Never send it anywhere else.
+        row.api_key_enc = None
+    if moved or {"price_input_per_mtok", "price_output_per_mtok"} & body.model_fields_set:
+        row.price_input_per_mtok = body.price_input_per_mtok
+        row.price_output_per_mtok = body.price_output_per_mtok
     if body.provider == "openai" and not (
         body.model_scoring and body.model_writing and body.model_chat
     ):
@@ -210,7 +249,7 @@ async def put_ai_settings(
         uid,
         provider=body.provider,
         previous=previous,
-        key_changed=body.api_key is not None,
+        key_changed=body.api_key is not None or moved,
     )
     await db.commit()
     await db.refresh(row)
@@ -251,7 +290,7 @@ async def test_connection(
 @router.get("/usage")
 async def usage(auth: CurrentUser, db: DB) -> UsageOut:
     uid = auth.user.id
-    start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    start = await month_start(db, uid)
     rows = (
         await db.execute(
             select(

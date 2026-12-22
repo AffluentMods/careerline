@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import delete, select, update
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from careerline import audit
 from careerline.auth.sessions import DB, CipherDep, CurrentUser, csrf_protect, utcnow
 from careerline.errors import ApiError
+from careerline.localtime import user_today
 from careerline.tracker import service
 from careerline.tracker.models import (
     Application,
@@ -330,5 +331,5 @@ async def agenda(
     days: int = Query(default=14, ge=0, le=_MAX_AGENDA_DAYS),
 ) -> list[AgendaItem]:
     """Everything overdue plus what's due in the next ``days`` days (browser-local dates)."""
-    day = today or datetime.now(UTC).date()
+    day = today or await user_today(db, auth.user.id)
     return await service.agenda_items(db, auth.user.id, until=day + timedelta(days=days))

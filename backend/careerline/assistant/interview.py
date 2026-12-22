@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from careerline.ai.facts import FactSet
-from careerline.ai.prompting import load_prompt, redact, strict_schema, untrusted
+from careerline.ai.prompting import load_prompt, strict_schema, untrusted
 from careerline.ai.providers import AiError, Turn
 from careerline.ai.scoring import extract_requirements, tokens
 from careerline.ai.service import AiClient, chat_step, structured
@@ -176,8 +176,7 @@ async def mock_step(
             turns.append(Turn(role="assistant", text=t["raw"]))
         else:
             turns.append(Turn(role="user", text=t["text"]))
-    if ai.hosted and ai.settings.redact_pii:
-        turns = [Turn(role=t.role, text=redact(t.text)) for t in turns]
+    turns = [Turn(role=t.role, text=ai.clean(t.text)) for t in turns]
     completion = await chat_step(
         ai,
         feature="mock_interview",

@@ -44,12 +44,14 @@ def fact_text(kind: str, d: dict[str, Any]) -> str:
         text = str(d.get("text", ""))
         metric = d.get("metric")
         if isinstance(metric, dict) and metric.get("value"):
-            unit = f" {metric['unit']}" if metric.get("unit") else ""
-            text += f" [metric: {metric['value']}{unit}]"
+            detail = " ".join(
+                str(metric[k]).strip() for k in ("value", "unit", "context") if metric.get(k)
+            )
+            text += f" [metric: {detail}]"
         return text
     if kind == "project":
         return f"Project: {d.get('name', '')}" + (
-            f" — {d['description']}" if d.get("description") else ""
+            f": {d['description']}" if d.get("description") else ""
         )
     if kind == "certification":
         status = {"earned": "earned", "in_progress": "in progress", "expired": "expired"}.get(
@@ -74,6 +76,11 @@ class Fact:
     text: str
     parent_id: str | None
     data: dict[str, Any] = field(default_factory=dict)
+
+    def signature(self) -> str:
+        """Changes whenever anything about the fact changes, including where it belongs."""
+        payload = json.dumps([self.kind, self.text, self.parent_id, self.data], sort_keys=True)
+        return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
     def for_prompt(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "kind": self.kind, "text": self.text}
@@ -112,10 +119,15 @@ class FactSet:
             indent=1,
         )
 
-    def digest(self) -> str:
-        """Changes whenever a usable fact is added, removed, or edited."""
-        payload = json.dumps(sorted((f.id, f.kind, f.text) for f in self.facts))
-        return hashlib.sha256(payload.encode()).hexdigest()
+    def digest(self, profile_summary: str = "") -> str:
+        """Changes whenever a usable fact is added, removed, moved, or edited in any way.
+
+        Pass ``profile_summary`` when the summary matters too (documents use it; scores
+        don't)."""
+        payload: list[Any] = sorted((f.id, f.signature()) for f in self.facts)
+        if profile_summary.strip():
+            payload.append(("profile", profile_summary.strip()))
+        return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
 
 
 async def load_facts(db: AsyncSession, user_id: uuid.UUID) -> FactSet:

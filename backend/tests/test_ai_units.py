@@ -15,8 +15,15 @@ from fake_web import FakeWeb
 from pydantic import BaseModel, Field
 
 from careerline.ai.facts import Fact, FactSet, fact_text
-from careerline.ai.pricing import cost_micros
-from careerline.ai.prompting import UNTRUSTED_RULES, load_prompt, redact, strict_schema, untrusted
+from careerline.ai.pricing import cost_micros, price_for
+from careerline.ai.prompting import (
+    UNTRUSTED_RULES,
+    load_prompt,
+    private_pattern,
+    redact,
+    strict_schema,
+    untrusted,
+)
 from careerline.ai.providers import (
     AiError,
     AiRefused,
@@ -435,3 +442,67 @@ async def test_private_ai_endpoints_are_blocked_unless_allowed() -> None:
 def test_httpx_is_still_the_fetcher_client() -> None:
     # The SDK uses httpx2; our own fetcher keeps using httpx. Make sure both are importable.
     assert httpx.__name__ == "httpx" and httpx2.__name__ == "httpx2"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "price"),
+    [
+        ("anthropic", "claude-haiku-4-5-20251001", (1.0, 5.0)),
+        ("anthropic", "claude-haiku-4-5-latest", (1.0, 5.0)),
+        ("anthropic", "claude-haiku-4-5@20251001", (1.0, 5.0)),
+        ("openai", "anthropic/claude-haiku-4-5-2025-10-01", (1.0, 5.0)),
+        ("anthropic", "claude-haiku-4-5-turbo", None),
+        ("openai", "gpt-example", None),
+        ("ollama", "anything", (0.0, 0.0)),
+    ],
+)
+def test_dated_names_use_the_base_price(
+    provider: str, model: str, price: tuple[float, float] | None
+) -> None:
+    assert price_for(provider, model) == price
+
+
+def test_your_own_price() -> None:
+    assert price_for("openai", "gpt-example", (2, 3)) == (2, 3)
+    assert price_for("openai", "claude-haiku-4-5", (2, 3)) == (2, 3)
+    assert price_for("anthropic", "claude-haiku-4-5", (2, 3)) == (1.0, 5.0)
+    assert cost_micros("openai", "gpt-example", 10, 10, (2, 3)) == 50
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "(555)123-4567",
+        "(555) 123-4567",
+        "555.123.4567",
+        "5551234567",
+        "1-555-123-4567",
+        "+1 555 123 4567",
+        "+44 20 7946 0958",
+        "+15551234567",
+        "020 7946 0958",
+    ],
+)
+def test_phone_formats_are_removed(number: str) -> None:
+    assert redact(f"Call {number}.") == "Call [phone removed]."
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["$1,200,000 in 2019 - 2024", "Handled 10000 tickets", "2020-01 to 2023-12", "ISO 27001:2022"],
+)
+def test_other_numbers_stay(text: str) -> None:
+    assert redact(text) == text
+
+
+def test_private_details_match_however_they_are_written() -> None:
+    private = private_pattern(phone="+1 (555) 010-0100", address="12 Example Mews, Riverton")
+    for text in (
+        "555 010 0100",
+        "+1.555.010.0100",
+        "12 example  mews",
+        "12 Example Mews, Riverton",
+    ):
+        assert redact(f"x {text} y", private) == "x [private detail removed] y"
+    assert redact("Jobs in Riverton", private) == "Jobs in Riverton"
+    assert private_pattern(phone="", address="Riverton") is None

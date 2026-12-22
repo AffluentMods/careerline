@@ -2,8 +2,9 @@
 """Turn resume text into draft vault entries with simple, predictable rules.
 
 This is deliberately heuristic. It never invents facts: every value it emits is
-a substring of the resume text, apart from the clearly marked placeholder
-title "(add job title)" for a dated role whose title couldn't be found.
+a substring of the resume text, apart from the clearly marked placeholders
+"(add job title)" for a dated role whose title couldn't be found and
+"(add school)" for a degree whose school couldn't.
 Everything it produces is saved as an unverified draft for the user to review.
 """
 
@@ -149,9 +150,15 @@ _DEGREE = re.compile(
 _IN_PROGRESS = re.compile(
     r"\b(in progress|expected|pursuing|candidate|anticipated|ongoing)\b", re.I
 )
+_EXPIRY = re.compile(
+    rf"\(?\b(?P<word>expire[sd]?|expiration|lapsed|valid (?:until|through|thru|to))\b:?"
+    rf"(?:\s+(?:in|on))?\s*(?P<point>{_POINT})?\)?",
+    re.I,
+)
 _SPLIT = re.compile(r"\s+[|•·]\s+|\s+[\u2013\u2014-]\s+|\s{2,}|\s*\|\s*")
 _TERMINAL = (".", "!", "?", ";", ":")
 PLACEHOLDER_TITLE = "(add job title)"
+PLACEHOLDER_SCHOOL = "(add school)"
 
 
 @dataclass
@@ -314,12 +321,28 @@ def _parse_header(lines: list[str], out: ParsedResume) -> None:
             out.suggestions["headline"] = _clip(seg, 200)
 
 
-def _is_continuation(prev: str, line: str) -> bool:
+def _opens_role(lines: list[str], i: int) -> bool:
+    """Is line ``i`` an employer or title above a dated line that needs one?
+
+    Looks at the next two lines for a date range. A dated line that already names both the
+    job and the employer doesn't need this one, so then it's more likely wrapped text."""
+    for n, raw in enumerate(lines[i + 1 : i + 3]):
+        is_bullet, text = _strip_bullet(raw)
+        if is_bullet or len(text) > 100:
+            return False
+        start, _, _, rest = _dates(text)
+        if start:
+            named = _parts(_pop_location(rest)[0])
+            return n + len(named) < 2
+    return False
+
+
+def _is_continuation(prev: str, line: str, opens_role: bool = False) -> bool:
     if prev.endswith(_TERMINAL):
         return False
     if line[:1].islower() or prev.endswith((",", "-", "&", "and", "or", "of", "the", "to")):
         return True
-    looks_like_header = bool(
+    looks_like_header = opens_role or bool(
         _TITLE_WORDS.search(line) or _COMPANY_WORDS.search(line) or _LOCATION.search(line)
     )
     return len(prev) >= 70 and not looks_like_header and len(line) > 25
@@ -339,8 +362,14 @@ def _fill_role(role: Draft, candidates: list[str]) -> None:
         if text:
             rest.append(text)
     titled = [c for c in rest if _TITLE_WORDS.search(c) and not _COMPANY_WORDS.search(c)]
-    title = data.get("title") or (titled[0] if titled else (rest[0] if rest else ""))
-    if title and not data.get("title"):
+    known = data.get("title", "")
+    if known == PLACEHOLDER_TITLE:  # the dates came first, the title only now
+        known = ""
+    if known and titled and not data.get("employer") and not _TITLE_WORDS.search(known):
+        # The first line turned out to be the employer: this one is clearly the job title.
+        data["employer"], known = known, ""
+    title = known or (titled[0] if titled else (rest[0] if rest else ""))
+    if title and not known:
         data["title"] = _clip(title, 200)
     for c in rest:
         if c == title:
@@ -358,11 +387,12 @@ def _parse_experience(lines: list[str], out: ParsedResume) -> None:
     pending: list[str] = []
     last: Draft | None = None
 
-    for raw in lines:
+    for i, raw in enumerate(lines):
         is_bullet, text = _strip_bullet(raw)
         if not text:
             continue
         start, end, _, rest = (None, None, False, text) if is_bullet else _dates(text)
+        opens = not is_bullet and _opens_role(lines, i)
         if start:
             role = out.add("role", {"title": "", "start": start, "end": end})
             _fill_role(role, pending + _parts(rest))
@@ -371,8 +401,12 @@ def _parse_experience(lines: list[str], out: ParsedResume) -> None:
                 role.data["title"] = PLACEHOLDER_TITLE
             pending, last, role_has_bullets = [], None, False
             continue
-        if is_bullet or (role is not None and len(text) > 90 and role_has_bullets):
-            if last is not None and not is_bullet and _is_continuation(last.data["text"], text):
+        if is_bullet or (role is not None and len(text) > 90 and role_has_bullets and not opens):
+            if (
+                last is not None
+                and not is_bullet
+                and _is_continuation(last.data["text"], text, opens)
+            ):
                 last.data["text"] = _clip(last.data["text"] + " " + text, 1000)
                 continue
             kind = _bullet_kind(text)
@@ -381,7 +415,7 @@ def _parse_experience(lines: list[str], out: ParsedResume) -> None:
             last = out.add(kind, {"text": _clip(text, 1000)}, role.key if role else None)
             role_has_bullets = True
             continue
-        if last is not None and _is_continuation(last.data["text"], text):
+        if last is not None and _is_continuation(last.data["text"], text, opens):
             last.data["text"] = _clip(last.data["text"] + " " + text, 1000)
             if last.kind == "responsibility" and _NUMBER.search(text):
                 last.kind = "achievement"
@@ -393,70 +427,110 @@ def _parse_experience(lines: list[str], out: ParsedResume) -> None:
         last = None
 
 
+def _school_parts(text: str) -> list[tuple[str, str]]:
+    """Pieces of an education line as ("school" | "degree", text)."""
+
+    def what(piece: str) -> str:
+        if re.search(r"\bhigh school diploma\b", piece, re.I):
+            return "degree"
+        if _INSTITUTION.search(piece):
+            return "school"
+        return "degree" if _DEGREE.search(piece) else ""
+
+    out: list[tuple[str, str]] = []
+    for part in _parts(text):
+        part, _ = _pop_location(part)
+        # "State University, B.S. in Biology": the comma separates two different things.
+        pieces = re.split(r",\s+", part) if _INSTITUTION.search(part) else [part]
+        kinds = {what(p) for p in pieces} - {""}
+        if kinds != {"school", "degree"}:
+            if part and what(part):
+                out.append((what(part), part))
+            continue
+        for piece in pieces:
+            kind = what(piece)
+            if out and kind in ("", out[-1][0]):
+                out[-1] = (out[-1][0], f"{out[-1][1]}, {piece}")
+            elif kind:
+                out.append((kind, piece))
+    return out
+
+
 def _parse_education(lines: list[str], out: ParsedResume) -> None:
-    current: dict[str, Any] | None = None
-    current_draft: Draft | None = None
-    held: dict[str, Any] = {}  # credential seen before its institution
+    current: dict[str, Any] = {}
+    draft: Draft | None = None
+    # Some resumes put the degree above the school, others below. The first entry shows
+    # which, and that decides whose school a later degree belongs to.
+    degree_first = False
     this_year = datetime.now(UTC).year
 
     def flush() -> None:
-        nonlocal current, current_draft
-        if current and current.get("institution"):
-            current_draft = out.add("education", current)
-        current = None
+        nonlocal current, draft
+        if current.get("credential") or current.get("institution"):
+            current.setdefault("institution", PLACEHOLDER_SCHOOL)
+            draft = out.add("education", current)
+        current = {}
 
     for raw in lines:
         is_bullet, text = _strip_bullet(raw)
         if not text:
             continue
         if is_bullet:
-            if current is not None and current.get("institution"):
+            if current.get("institution"):
                 flush()
-            if current_draft is not None:
-                out.add("achievement", {"text": _clip(text, 1000)}, current_draft.key)
+            if draft is not None:
+                out.add("achievement", {"text": _clip(text, 1000)}, draft.key)
             continue
         start, end, is_current, rest = _dates(text)
         expected = False
         if not start:
             end, expected, rest = _single_date(rest)
-        for part in _parts(rest):
-            part, _ = _pop_location(part)
-            if not part:
-                continue
-            if _INSTITUTION.search(part):
-                if current is not None and current.get("institution"):
+        pieces = _school_parts(rest)
+        for i, (kind, part) in enumerate(pieces):
+            if kind == "school":
+                if current.get("institution"):
                     flush()
-                current = current or {**held}
-                held = {}
+                degree_first = degree_first or bool(current.get("credential"))
                 current["institution"] = _clip(part, 200)
-            elif _DEGREE.search(part):
-                target = current if current is not None else held
-                if target.get("credential"):
-                    continue
-                cred, _, fld = part.partition(" in ")
-                target["credential"] = _clip(cred, 200)
-                if fld:
-                    target["field"] = _clip(fld, 200)
-        target = current if current is not None else held
+                continue
+            if current.get("credential"):
+                school = current.get("institution")
+                flush()
+                names_its_own = any(k == "school" for k, _ in pieces[i + 1 :])
+                if school and not degree_first and not names_its_own:
+                    current["institution"] = school
+            cred, _, fld = part.partition(" in ")
+            current["credential"] = _clip(cred, 200)
+            if fld:
+                current["field"] = _clip(fld, 200)
         if start:
-            target["start"] = start
+            current["start"] = start
         if end:
-            target["end"] = end
+            current["end"] = end
         if is_current or expected or (end and int(end[:4]) > this_year):
-            target["status"] = "in_progress"
+            current["status"] = "in_progress"
             if is_current:
-                target.pop("end", None)
+                current.pop("end", None)
     flush()
 
 
 def _parse_certifications(lines: list[str], out: ParsedResume) -> None:
+    now = datetime.now(UTC)
     for raw in lines:
         _, text = _strip_bullet(raw)
         if not text or len(text) > 250:
             continue
         in_progress = bool(_IN_PROGRESS.search(text))
-        start, end, _, rest = _dates(text)
-        when = end or start
+        expires, expired = None, False
+        rest = text
+        if m := _EXPIRY.search(rest):
+            expired = m.group("word").lower() in ("expired", "lapsed")
+            expires = _partial(m.group("point")) if m.group("point") else None
+            rest = (rest[: m.start()] + " " + rest[m.end() :]).strip()
+        start, end, _, rest = _dates(rest)
+        when = start or end
+        if start and end and not in_progress and not expires:
+            expires = end  # "2019 - 2022" is how long it was valid
         if not when:
             when, _, rest = _single_date(rest)
         rest = _IN_PROGRESS.sub("", rest)
@@ -464,18 +538,20 @@ def _parse_certifications(lines: list[str], out: ParsedResume) -> None:
         parts = [
             p
             for p in re.split(r"\s+[|\u2013\u2014-]\s+|,\s+|\s+by\s+|\s*[()]\s*", rest)
-            if p.strip()
+            if p.strip(" ,;")
         ]
         if not parts:
             continue
-        data: dict[str, Any] = {
-            "name": _clip(parts[0], 200),
-            "status": "in_progress" if in_progress else "earned",
-        }
+        if expires and expires < f"{now.year}-{now.month:02d}"[: len(expires)]:
+            expired = True
+        status = "in_progress" if in_progress else "expired" if expired else "earned"
+        data: dict[str, Any] = {"name": _clip(parts[0], 200), "status": status}
         if len(parts) > 1 and len(parts[1]) <= 100:
             data["issuer"] = _clip(parts[1], 200)
         if when:
             data["target_date" if in_progress else "earned_on"] = when
+        if expires:
+            data["expires_on"] = expires
         if data["name"]:
             out.add("certification", data)
 
@@ -489,7 +565,7 @@ def _parse_skills(lines: list[str], out: ParsedResume) -> None:
         if label:
             category, text = label.group(1).strip(), label.group(2)
         for item in re.split(r"\s*[,;|•·]\s*", text):
-            item = item.strip(" .")
+            item = item.strip().rstrip(" .")  # a leading dot can be part of a name: .NET
             if not item or len(item) > 100 or len(item.split()) > 6:
                 continue
             key = item.casefold()

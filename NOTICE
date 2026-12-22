@@ -10,3 +10,6 @@ Third-party dependencies are used under their own permissive licenses
 
 ZIP code locations (frontend/public/zips.txt) are from the U.S. Census Bureau's
 2025 ZIP Code Tabulation Areas gazetteer, a public domain work of the U.S. government.
+
+This product includes DejaVu Sans fonts (Bitstream Vera and Arev derived),
+under the license in backend/careerline/materials/fonts/.

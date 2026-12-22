@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline.ai.facts import load_facts
@@ -26,6 +26,7 @@ from careerline.ai.scoring import scores_for, tokens
 from careerline.discovery.models import JobFilters, JobPosting
 from careerline.discovery.normalize import hourly_cents
 from careerline.discovery.service import evaluate, track
+from careerline.localtime import user_today, user_zone
 from careerline.models import VaultProfile
 from careerline.tracker import service as tracker
 from careerline.tracker.models import (
@@ -131,6 +132,32 @@ class ToolError(Exception):
     """A problem to report back to the model as a tool error."""
 
 
+@dataclass(frozen=True)
+class Proposal:
+    """What the user is asked to confirm: a short summary, and every word it would save."""
+
+    summary: str
+    details: list[dict[str, str]]
+
+    @classmethod
+    def of(cls, summary: str, **details: str) -> Proposal:
+        rows = [
+            {"label": label.replace("_", " "), "value": value}
+            for label, value in details.items()
+            if value
+        ]
+        return cls(summary, rows)
+
+
+# Longer than this and the summary only says where to read the rest.
+_SHORT = 80
+_MORE = "The full text is below."
+
+
+def _day(d: date) -> str:
+    return f"{d:%b} {d.day}, {d.year}"
+
+
 def _uuid(value: str, what: str) -> uuid.UUID:
     try:
         return uuid.UUID(value)
@@ -224,6 +251,7 @@ async def get_application(
     db: AsyncSession, uid: uuid.UUID, args: GetApplication, today: date
 ) -> Any:
     app = await _app(db, uid, args.application_id)
+    zone = await user_zone(db, uid)
     events = await db.scalars(
         select(ApplicationEvent)
         .where(ApplicationEvent.user_id == uid, ApplicationEvent.application_id == app.id)
@@ -257,7 +285,7 @@ async def get_application(
         "pay": _pay(app.pay_min_cents, app.pay_max_cents, app.pay_period, app.currency),
         "timeline": [
             {
-                "when": e.occurred_at.date().isoformat(),
+                "when": e.occurred_at.astimezone(zone).date().isoformat(),
                 "kind": e.kind,
                 "title": e.title,
                 "details": e.body[:500],
@@ -283,7 +311,13 @@ async def search_jobs(db: AsyncSession, uid: uuid.UUID, args: SearchJobs, today:
     postings = list(
         await db.scalars(
             select(JobPosting)
-            .where(JobPosting.user_id == uid, JobPosting.status != "dismissed")
+            .where(
+                JobPosting.user_id == uid,
+                JobPosting.status != "dismissed",
+                # Only jobs that can still be applied for.
+                or_(JobPosting.freshness.is_(None), JobPosting.freshness != "closed"),
+                or_(JobPosting.closes_on.is_(None), JobPosting.closes_on >= today),
+            )
             .order_by(JobPosting.first_seen_at.desc())
             .limit(2000)
         )
@@ -311,7 +345,7 @@ async def search_jobs(db: AsyncSession, uid: uuid.UUID, args: SearchJobs, today:
         if not verdict.passed and not args.include_filtered:
             continue
         hits.append((p, verdict))
-    scores = await scores_for(db, uid, [p.id for p, _ in hits[:60]])
+    scores = await scores_for(db, uid, [p.id for p, _ in hits])
     hits.sort(key=lambda pv: -(scores[pv[0].id].score if pv[0].id in scores else -1))
     return [
         {
@@ -357,9 +391,20 @@ async def get_vault_facts(
 # --- write tools (proposals) ---------------------------------------------------------------
 
 
-async def describe_reminder(db: AsyncSession, uid: uuid.UUID, a: CreateReminder) -> str:
-    where = f" for {(await _app(db, uid, a.application_id)).title}" if a.application_id else ""
-    return f"Add a reminder{where}: “{a.title}” on {a.due_on:%b} {a.due_on.day}, {a.due_on.year}."
+def _job(title: str, company: str) -> str:
+    return f"{title} at {company}" if company else title
+
+
+async def describe_reminder(db: AsyncSession, uid: uuid.UUID, a: CreateReminder) -> Proposal:
+    app = await _app(db, uid, a.application_id) if a.application_id else None
+    where = f" for {app.title}" if app else ""
+    return Proposal.of(
+        f"Add a reminder{where}: “{a.title}” on {_day(a.due_on)}.",
+        Title=a.title,
+        Date=_day(a.due_on),
+        Kind=a.kind.replace("_", " ").capitalize(),
+        Application=_job(app.title, app.company) if app else "",
+    )
 
 
 async def apply_reminder(db: AsyncSession, uid: uuid.UUID, a: CreateReminder) -> str:
@@ -370,22 +415,35 @@ async def apply_reminder(db: AsyncSession, uid: uuid.UUID, a: CreateReminder) ->
     return "Reminder added."
 
 
-async def describe_move(db: AsyncSession, uid: uuid.UUID, a: MoveApplication) -> str:
+async def describe_move(db: AsyncSession, uid: uuid.UUID, a: MoveApplication) -> Proposal:
     app = await _app(db, uid, a.application_id)
     at = f" at {app.company}" if app.company else ""
-    return f"Move “{app.title}”{at} from {app.stage.capitalize()} to {a.stage.capitalize()}."
+    note = a.note.strip()
+    summary = f"Move “{app.title}”{at} from {app.stage.capitalize()} to {a.stage.capitalize()}."
+    return Proposal.of(
+        f"{summary} It adds a note too, shown below." if note else summary,
+        Application=_job(app.title, app.company),
+        Stage=f"{app.stage.capitalize()} to {a.stage.capitalize()}",
+        Note=note,
+    )
 
 
 async def apply_move(db: AsyncSession, uid: uuid.UUID, a: MoveApplication) -> str:
     app = await _app(db, uid, a.application_id)
-    changed = tracker.move_stage(db, app, a.stage, a.note.strip(), datetime.now(UTC).date())
+    changed = tracker.move_stage(db, app, a.stage, a.note.strip(), await user_today(db, uid))
     return f"Moved to {a.stage.capitalize()}." if changed else f"Already in {a.stage.capitalize()}."
 
 
-async def describe_note(db: AsyncSession, uid: uuid.UUID, a: AddNote) -> str:
+async def describe_note(db: AsyncSession, uid: uuid.UUID, a: AddNote) -> Proposal:
     app = await _app(db, uid, a.application_id)
-    preview = a.text if len(a.text) <= 120 else a.text[:117] + "..."
-    return f"Add a note to “{app.title}”: {preview}"
+    short = len(a.text) <= _SHORT and "\n" not in a.text
+    return Proposal.of(
+        f"Add a note to “{app.title}”: {a.text}"
+        if short
+        else f"Add a note to “{app.title}”. {_MORE}",
+        Application=_job(app.title, app.company),
+        Note=a.text,
+    )
 
 
 async def apply_note(db: AsyncSession, uid: uuid.UUID, a: AddNote) -> str:
@@ -403,9 +461,12 @@ async def apply_note(db: AsyncSession, uid: uuid.UUID, a: AddNote) -> str:
     return "Note added."
 
 
-async def describe_save(db: AsyncSession, uid: uuid.UUID, a: SaveJob) -> str:
+async def describe_save(db: AsyncSession, uid: uuid.UUID, a: SaveJob) -> Proposal:
     p = await _posting(db, uid, a.posting_id)
-    return f"Save the job “{p.title}”{f' at {p.company}' if p.company else ''}."
+    return Proposal.of(
+        f"Save the job “{p.title}”{f' at {p.company}' if p.company else ''}.",
+        Job=_job(p.title, p.company),
+    )
 
 
 async def apply_save(db: AsyncSession, uid: uuid.UUID, a: SaveJob) -> str:
@@ -415,9 +476,13 @@ async def apply_save(db: AsyncSession, uid: uuid.UUID, a: SaveJob) -> str:
     return "Saved."
 
 
-async def describe_track(db: AsyncSession, uid: uuid.UUID, a: TrackJob) -> str:
+async def describe_track(db: AsyncSession, uid: uuid.UUID, a: TrackJob) -> Proposal:
     p = await _posting(db, uid, a.posting_id)
-    return f"Add “{p.title}”{f' at {p.company}' if p.company else ''} to the tracker as Saved."
+    return Proposal.of(
+        f"Add “{p.title}”{f' at {p.company}' if p.company else ''} to the tracker as Saved.",
+        Job=_job(p.title, p.company),
+        Stage="Saved",
+    )
 
 
 async def apply_track(db: AsyncSession, uid: uuid.UUID, a: TrackJob) -> str:
@@ -438,15 +503,27 @@ def _profile_changes(a: UpdateProfile) -> dict[str, str]:
     return {k: v for k in _PROFILE_LABELS if (v := getattr(a, k)) is not None}
 
 
-async def describe_profile(db: AsyncSession, uid: uuid.UUID, a: UpdateProfile) -> str:
+async def describe_profile(db: AsyncSession, uid: uuid.UUID, a: UpdateProfile) -> Proposal:
     changes = _profile_changes(a)
     if not changes:
         raise ToolError("Nothing to change: give at least one field.")
     parts = []
     for key, value in changes.items():
-        shown = value if len(value) <= 80 else value[:77] + "..."
-        parts.append(f"{_PROFILE_LABELS[key]} to “{shown}”" if value else f"clear the {key}")
-    return f"Change your profile: {'; '.join(parts)}."
+        label = _PROFILE_LABELS[key]
+        if not value:
+            parts.append(f"clear the {label}")
+        else:
+            parts.append(f"{label} to “{value}”" if len(value) <= _SHORT else f"a new {label}")
+    summary = f"Change your profile: {'; '.join(parts)}."
+    if any(len(v) > _SHORT for v in changes.values()):
+        summary += f" {_MORE}"
+    if changes.get("summary"):
+        summary += " Your summary counts as a fact in your resumes, so check it."
+    details = [
+        {"label": _PROFILE_LABELS[k].capitalize(), "value": v or "(cleared)"}
+        for k, v in changes.items()
+    ]
+    return Proposal(summary, details)
 
 
 async def apply_profile(db: AsyncSession, uid: uuid.UUID, a: UpdateProfile) -> str:
@@ -465,7 +542,7 @@ async def apply_profile(db: AsyncSession, uid: uuid.UUID, a: UpdateProfile) -> s
 # --- registry ------------------------------------------------------------------------------
 
 Reader = Callable[[AsyncSession, uuid.UUID, Any, date], Awaitable[Any]]
-Describer = Callable[[AsyncSession, uuid.UUID, Any], Awaitable[str]]
+Describer = Callable[[AsyncSession, uuid.UUID, Any], Awaitable[Proposal]]
 Applier = Callable[[AsyncSession, uuid.UUID, Any], Awaitable[str]]
 
 

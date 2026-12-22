@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Per-model prices for cost estimates (USD per million tokens, first-party API rates).
 
-Estimates only: they ignore prompt caching discounts and long-context tiers. Models
-not listed (OpenAI-compatible endpoints) show tokens without a cost; Ollama runs locally
-and is free.
+Estimates only: they ignore prompt caching discounts and long-context tiers. For models
+not listed (OpenAI-compatible endpoints) the user can enter a price in Settings; without
+one, calls show tokens but no cost, and a monthly budget can't be kept. Ollama runs
+locally and is free.
 """
 
 from __future__ import annotations
+
+import re
 
 # (input $/MTok, output $/MTok). Source: Anthropic's published pricing (2026-10).
 PRICES: dict[str, tuple[float, float]] = {
@@ -25,11 +28,29 @@ PRICES: dict[str, tuple[float, float]] = {
 }
 
 
-def cost_micros(provider: str, model: str, input_tokens: int, output_tokens: int) -> int | None:
-    """Estimated cost in micro-dollars (1e-6 USD), or None when unknown."""
+Price = tuple[float, float]
+
+# "claude-haiku-4-5-20251001", "claude-opus-5@20260101", "...-latest": the same model.
+_DATED = re.compile(r"(?:[-@]\d{8}|[-@]\d{4}-\d{2}-\d{2}|-latest)$")
+
+
+def price_for(provider: str, model: str, own: Price | None = None) -> Price | None:
+    """Dollars per million tokens (input, output), or None when nobody knows.
+
+    ``own`` is the price the user typed in. It wins for endpoints of their choosing;
+    Anthropic's published prices win for Anthropic."""
     if provider == "ollama":
-        return 0
-    price = PRICES.get(model)
+        return (0.0, 0.0)
+    name = model.rsplit("/", 1)[-1]
+    listed = PRICES.get(name) or PRICES.get(_DATED.sub("", name))
+    return (listed or own) if provider == "anthropic" else (own or listed)
+
+
+def cost_micros(
+    provider: str, model: str, input_tokens: int, output_tokens: int, own: Price | None = None
+) -> int | None:
+    """Estimated cost in micro-dollars (1e-6 USD), or None when unknown."""
+    price = price_for(provider, model, own)
     if price is None:
         return None
     return round(input_tokens * price[0] + output_tokens * price[1])

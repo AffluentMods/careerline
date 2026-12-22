@@ -8,7 +8,7 @@ import json
 import uuid
 import zipfile
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -17,6 +17,8 @@ from sqlalchemy import select, update
 
 from careerline import db
 from careerline.config import Settings
+from careerline.data import portable
+from careerline.discovery.normalize import fingerprint
 from careerline.models import AuthSession, VaultProfile
 from careerline.tracker.models import Contact
 from tests.conftest import TEST_PASSWORD
@@ -409,3 +411,24 @@ async def test_import_rejects_oversized_unpacked_archives(
     monkeypatch.setattr(portable, "MAX_TOTAL_BYTES", 100)
     r = await user_client.post("/api/v1/data/import", content=_archive({"applications": []}))
     assert r.status_code == 422 and "too large once unpacked" in r.json()["error"]["message"]
+
+
+def test_jobs_from_an_older_export_get_todays_fingerprints() -> None:
+    def row(company: str, title: str, location: str, day: int) -> dict[str, Any]:
+        return {
+            "id": uuid.uuid4(),
+            "company": company,
+            "title": title,
+            "location": location,
+            "first_seen_at": datetime(2026, 1, day, tzinfo=UTC),
+            "fingerprint": "old",
+        }
+
+    later = row("Acme, Inc.", "Analyst", "Portland, ME", 2)
+    first = row("Acme", "Analyst", "Portland, OR", 1)
+    third = row("Acme", "analyst", "Portland, ME", 3)
+    rows = [later, first, third]
+    portable._refingerprint(rows)
+    assert first["fingerprint"] == fingerprint("Acme", "Analyst", "Portland, OR")
+    assert len({r["fingerprint"] for r in rows}) == 3
+    assert [r["title"] for r in rows] == ["Analyst", "Analyst", "analyst"]

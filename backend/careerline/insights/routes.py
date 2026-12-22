@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
 from careerline.auth.sessions import DB, CurrentUser, csrf_protect
 from careerline.insights import service
+from careerline.localtime import user_today
 
 router = APIRouter(
     prefix="/api/v1/insights", tags=["insights"], dependencies=[Depends(csrf_protect)]
@@ -24,7 +25,7 @@ async def insights(
     today: date | None = None,
 ) -> dict[str, Any]:
     """``days`` limits to applications applied (or added) in that many days; omit for all."""
-    now = today or datetime.now(UTC).date()
+    now = today or await user_today(db, auth.user.id)
     since = now - timedelta(days=days) if days else None
     facts = await service.load(db, auth.user.id, since)
     return {"days": days, "today": now.isoformat(), **service.summarize(facts, now)}

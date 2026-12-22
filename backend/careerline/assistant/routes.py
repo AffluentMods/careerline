@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -31,6 +31,7 @@ from careerline.auth.sessions import DB, CipherDep, CurrentUser, SettingsDep, cs
 from careerline.config import Settings
 from careerline.discovery.models import JobPosting
 from careerline.errors import ApiError
+from careerline.localtime import user_today
 from careerline.security.crypto import FieldCipher
 from careerline.security.ratelimit import check_and_hit
 from careerline.tracker.models import Application
@@ -247,7 +248,7 @@ async def send_message(
     files = [chat.Attachment(filename=a.filename, text=a.text) for a in body.attachments]
     try:
         await chat.send(
-            db, ai, conv, body.text.strip(), body.today or datetime.now(UTC).date(), files
+            db, ai, conv, body.text.strip(), body.today or await user_today(db, uid), files
         )
     except AiError as exc:
         await db.rollback()

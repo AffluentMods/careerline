@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Follow-ups for applications that have gone quiet.
 
-CareerLine finds open applications with no activity for a while and drafts a short
-follow-up email. Drafts only: nothing is ever sent. A draft may only repeat claims from
-the materials the employer already has (resumes and cover letters written for that
-application), and at most two follow-ups are suggested per application; after that,
-silence is an answer.
+CareerLine finds open applications with no activity for a while and nothing planned, and
+drafts a short follow-up email. Drafts only: nothing is ever sent. A draft may only repeat
+claims from the materials the employer already has (resumes and cover letters you downloaded
+or sent for that application, minus any line that is flagged, hidden, or out of date). At
+most two follow-ups are suggested per application; after that, silence is an answer.
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ import re
 import uuid
 from datetime import UTC, date, datetime
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline import audit
@@ -25,13 +26,23 @@ from careerline.ai.jobs import allow_private_for
 from careerline.ai.providers import AiError
 from careerline.ai.service import client_for, structured, to_api_error
 from careerline.auth.sessions import DB, CipherDep, CurrentUser, SettingsDep, csrf_protect
+from careerline.discovery.models import JobPosting
 from careerline.errors import ApiError
+from careerline.localtime import user_today, user_zone
 from careerline.materials import build
+from careerline.materials import service as materials_service
 from careerline.materials.models import Document
 from careerline.models import VaultProfile
 from careerline.security import contexts
 from careerline.security.crypto import FieldCipher
-from careerline.tracker.models import Application, ApplicationContact, ApplicationEvent, Contact
+from careerline.tracker.models import (
+    Application,
+    ApplicationContact,
+    ApplicationEvent,
+    Contact,
+    Referral,
+    Reminder,
+)
 from careerline.vault.schemas import Strict
 
 router = APIRouter(prefix="/api/v1/tracker", tags=["tracker"], dependencies=[Depends(csrf_protect)])
@@ -109,13 +120,43 @@ async def _activity(
     return out
 
 
-def _last_activity(app: Application, latest_event: datetime | None) -> datetime:
+async def _planned(db: AsyncSession, uid: uuid.UUID) -> set[uuid.UUID]:
+    """Applications with something coming up: an interview, a reminder, or a follow-up date.
+    Those aren't quiet, there is just nothing to do until then."""
+    now = datetime.now(UTC)
+    today = await user_today(db, uid)
+    interviews = await db.scalars(
+        select(ApplicationEvent.application_id).where(
+            ApplicationEvent.user_id == uid,
+            ApplicationEvent.kind == "interview",
+            ApplicationEvent.occurred_at >= now,
+        )
+    )
+    reminders = await db.scalars(
+        select(Reminder.application_id).where(
+            Reminder.user_id == uid,
+            Reminder.done_at.is_(None),
+            Reminder.due_on >= today,
+            Reminder.application_id.is_not(None),
+        )
+    )
+    referrals = await db.scalars(
+        select(Referral.application_id).where(
+            Referral.user_id == uid,
+            Referral.follow_up_on >= today,
+            Referral.status.not_in(("submitted", "declined")),
+        )
+    )
+    return {i for i in (*interviews, *reminders, *referrals) if i is not None}
+
+
+def _last_activity(app: Application, latest_event: datetime | None, zone: ZoneInfo) -> datetime:
     """When something last happened: the latest event, or the day you applied."""
     candidates: list[datetime] = []
     if latest_event:
         candidates.append(latest_event)
     if app.applied_on:
-        candidates.append(datetime.combine(app.applied_on, datetime.min.time(), tzinfo=UTC))
+        candidates.append(datetime.combine(app.applied_on, datetime.min.time(), tzinfo=zone))
     return max(candidates) if candidates else app.stage_changed_at
 
 
@@ -156,12 +197,16 @@ async def list_follow_ups(
         )
     )
     activity = await _activity(db, uid, [a.id for a in apps])
-    now = datetime.now(UTC)
+    planned = await _planned(db, uid)
+    zone = await user_zone(db, uid)
+    today = await user_today(db, uid)
     out: list[FollowUpItem] = []
     for app in apps:
+        if app.id in planned:
+            continue
         latest, sent = activity.get(app.id, (None, 0))
-        last = _last_activity(app, latest)
-        quiet = (now - last).days
+        last = _last_activity(app, latest, zone)
+        quiet = (today - last.astimezone(zone).date()).days
         if quiet < days or sent >= MAX_FOLLOW_UPS:
             continue
         contact, _ = await _main_contact(db, uid, app.id)
@@ -190,16 +235,36 @@ async def _app(db: AsyncSession, uid: uuid.UUID, app_id: uuid.UUID) -> Applicati
 
 
 async def _materials(db: AsyncSession, uid: uuid.UUID, app: Application) -> list[str]:
-    """What the employer already has: text from documents written for this application."""
+    """What the employer may already have: the lines of documents downloaded or sent for this
+    application that still hold up."""
     docs = await db.scalars(
         select(Document)
-        .where(Document.user_id == uid, Document.application_id == app.id)
-        .order_by(Document.exported_at.desc().nulls_last(), Document.created_at.desc())
+        .where(
+            Document.user_id == uid,
+            Document.exported_at.is_not(None),
+            or_(
+                Document.application_id == app.id,
+                # Written before the job was tracked: only the posting knows both.
+                Document.posting_id.in_(
+                    select(JobPosting.id).where(
+                        JobPosting.user_id == uid, JobPosting.application_id == app.id
+                    )
+                ),
+            ),
+        )
+        .order_by(Document.exported_at.desc(), Document.created_at.desc())
         .limit(4)
     )
+    vault = await materials_service.load_vault(db, uid)
+    about = build.About(app.title, app.company, app.description)
     lines: list[str] = []
     for d in docs:
-        lines += [i["text"] for i in build.all_items(d.kind, d.content) if i.get("text")]
+        shown = build.visible(d.kind, materials_service.viewed(d, vault, about))
+        lines += [
+            i["text"]
+            for i in build.all_items(d.kind, shown)
+            if i.get("text") and i.get("status") != build.FLAGGED and not i.get("stale")
+        ]
     return lines[:40]
 
 
@@ -288,8 +353,8 @@ async def draft_follow_up(
         materials = await _materials(db, uid, app)
         if not materials:
             warnings.append(
-                "No resume or cover letter is linked to this application, so the draft "
-                "makes no claims about your experience."
+                "You haven't downloaded or sent a resume or cover letter for this application, "
+                "so the draft makes no claims about your experience."
             )
         try:
             ai = await client_for(
@@ -352,7 +417,7 @@ async def log_follow_up(
         application_id=app.id,
         kind="contact",
         occurred_at=datetime.now(UTC),
-        title=f"Follow-up {sent + 1} sent" + (f": {body.subject}" if body.subject else ""),
+        title=(f"Follow-up {sent + 1} sent" + (f": {body.subject}" if body.subject else ""))[:200],
         body=body.body,
         data={"follow_up": True},
     )

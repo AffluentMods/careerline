@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -91,6 +92,10 @@ class PendingAction(UUIDPk, Base):
     tool: Mapped[str] = mapped_column(String(64), nullable=False)
     arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     summary: Mapped[str] = mapped_column(String(500), nullable=False)
+    # [{"label", "value"}]: the complete text of everything confirming would save.
+    details: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
     status: Mapped[str] = mapped_column(String(10), default="pending", nullable=False)
     result: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(

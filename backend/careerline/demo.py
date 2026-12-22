@@ -522,9 +522,14 @@ async def _jobs(db: AsyncSession, uid: uuid.UUID, today: date) -> None:
             "Riverton, WA",
             "hybrid",
             (4_600, 5_400, "hour"),
-            "Own weekly sales and inventory reporting. Strong SQL and Power BI required; "
-            "Python a plus. "
-            "Work with store operations managers to turn questions into dashboards.",
+            "Own weekly sales and inventory reporting, and work with store operations "
+            "managers to turn questions into dashboards.\n\n"
+            "Requirements:\n"
+            "- Strong SQL and Power BI\n"
+            "- Experience automating month-end reporting\n"
+            "- Building dashboards for managers\n"
+            "- Python for data analysis\n"
+            "- Experience with grocery inventory systems",
         ),
         (
             "Data Analyst, Logistics",
@@ -532,9 +537,13 @@ async def _jobs(db: AsyncSession, uid: uuid.UUID, today: date) -> None:
             "Remote",
             "remote",
             (8_800_000, 10_200_000, "year"),
-            "Analyze shipment and route data to improve on-time delivery. SQL, Excel, and "
-            "dashboarding "
-            "(Power BI or Tableau). Experience in freight or logistics preferred.",
+            "Analyze shipment and route data to improve on-time delivery.\n\n"
+            "Requirements:\n"
+            "- SQL and Excel\n"
+            "- Dashboards in Power BI or Tableau\n"
+            "- Experience with freight or logistics data\n"
+            "- Reporting on late deliveries\n"
+            "- Experience with customs paperwork",
         ),
         (
             "Analytics Engineer",
@@ -542,8 +551,12 @@ async def _jobs(db: AsyncSession, uid: uuid.UUID, today: date) -> None:
             "Remote",
             "remote",
             (11_000_000, 13_000_000, "year"),
-            "Build and test dbt models on a modern warehouse. Python, SQL, version control, and "
-            "data quality testing. Two or more years in analytics engineering.",
+            "Build and test data models on a modern warehouse.\n\n"
+            "Requirements:\n"
+            "- Python and SQL\n"
+            "- Two or more years with dbt\n"
+            "- Version control with Git\n"
+            "- Data quality testing",
         ),
         (
             "Business Analyst",

@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from careerline import db as dbmod
 from careerline.ai import service as ai_service
 from careerline.ai.models import AiRun, AiSettings, JobScore
-from careerline.ai.providers import AiError, FakeProvider, fake_text
+from careerline.ai.providers import AiError, AiRefused, FakeProvider, fake_text
 from careerline.config import Settings
 from careerline.security.crypto import FieldCipher
 from careerline.worker.runner import WorkerContext, drain
@@ -209,7 +209,7 @@ async def test_ai_scoring_validates_and_keeps_facts_honest(
         "matched": [
             {"requirement": "Python", "fact_ids": [ids["ach"], ids["draft"], "made-up-id"]}
         ],
-        "gaps": ["Splunk"],
+        "gaps": ["Splunk", "On-call rotation"],
         "red_flags": [],
     }
     fake_ai.script = [
@@ -227,7 +227,7 @@ async def test_ai_scoring_validates_and_keeps_facts_honest(
     # Only the user's usable facts survive as evidence: drafts and invented ids are dropped.
     assert detail["matched"][0]["evidence"] == ["Built detections in Python"]
     # Hard-filter reasons are kept next to the model's flags.
-    assert detail["gaps"] == ["Splunk"]
+    assert detail["gaps"] == ["Splunk", "On-call rotation"]
 
     # What went to the model: posting wrapped as untrusted data, no tools, draft facts excluded.
     first = fake_ai.calls[0]
@@ -242,7 +242,8 @@ async def test_ai_scoring_validates_and_keeps_facts_honest(
         runs = (await db.scalars(select(AiRun).order_by(AiRun.created_at))).all()
     assert [r.status for r in runs] == ["invalid", "ok"]
     assert runs[1].prompt_name == "fit_score" and runs[1].prompt_version == "1"
-    assert runs[1].cost_micros is None  # "fake-model" has no known price
+    # "fake-model" has no price: what was charged is the model that was asked for.
+    assert runs[1].cost_micros == 35
     usage = (await c.get(f"{A}/usage")).json()
     assert usage["month_calls"] == 2 and usage["by_feature"][0]["feature"] == "score"
 
@@ -358,3 +359,99 @@ async def test_isolation(
     assert (await b.get(f"{A}/usage")).json()["month_calls"] == 0
     async for db in dbmod.get_db():
         assert len((await db.scalars(select(JobScore))).all()) == len(items)  # all A's
+
+
+async def test_a_key_never_follows_you_to_another_service(user_client: httpx.AsyncClient) -> None:
+    c = user_client
+    models = {k: "gpt-example" for k in ("model_scoring", "model_writing", "model_chat")}
+    first = {"provider": "openai", "base_url": "https://one.example/v1", **models}
+    prices = {"price_input_per_mtok": 1.5, "price_output_per_mtok": 6}
+    r = await c.put(f"{A}/settings", json={**first, **prices, "api_key": "sk-one"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["has_key"], r.json()["price_known"]) == (True, True)
+    # The same address keeps the key and the prices.
+    r = await c.put(f"{A}/settings", json={**first, "base_url": "https://one.example/v1/"})
+    assert r.json()["has_key"] is True and r.json()["price_input_per_mtok"] == 1.5
+    r = await c.put(f"{A}/settings", json={**first, "base_url": "https://two.example/v1"})
+    assert r.json()["has_key"] is False and r.json()["has_api_key"] is False
+    assert r.json()["price_input_per_mtok"] is None and r.json()["price_known"] is False
+    # Another provider: the key has to be entered again.
+    await c.put(f"{A}/settings", json={**first, "api_key": "sk-one"})
+    r = await c.put(f"{A}/settings", json={"provider": "anthropic"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "key_required"
+    # A new key sent along with the change is the one that is kept.
+    r = await _enable(c)
+    assert r.json()["has_key"] is True
+
+
+async def test_prices_are_entered_in_pairs(user_client: httpx.AsyncClient) -> None:
+    c = user_client
+    assert (await _enable(c, price_input_per_mtok=1)).status_code == 422
+    r = await _enable(c, price_input_per_mtok=-1, price_output_per_mtok=1)
+    assert r.status_code == 422
+    r = await _enable(c, price_input_per_mtok=1, price_output_per_mtok=2)
+    assert r.json()["price_output_per_mtok"] == 2
+    r = await _enable(c, price_input_per_mtok=None, price_output_per_mtok=None)
+    assert r.json()["price_input_per_mtok"] is None
+
+
+async def test_a_budget_needs_a_price(
+    user_client: httpx.AsyncClient, fake_ai: FakeProvider
+) -> None:
+    c = user_client
+    body: dict[str, Any] = {
+        "provider": "openai",
+        "base_url": "https://one.example/v1",
+        "api_key": "sk-one",
+        "monthly_budget_cents": 1,
+        **{k: "gpt-example" for k in ("model_scoring", "model_writing", "model_chat")},
+    }
+    assert (await c.put(f"{A}/settings", json=body)).json()["price_known"] is False
+    r = await c.post(f"{A}/settings/test")
+    assert r.status_code == 402 and r.json()["error"]["code"] == "price_unknown"
+    assert "gpt-example" in r.json()["error"]["message"] and fake_ai.calls == []
+    # With a price the budget counts: 100 tokens in and 50 out at $60 a million is 0.9 cents.
+    body |= {"price_input_per_mtok": 60, "price_output_per_mtok": 60}
+    assert (await c.put(f"{A}/settings", json=body)).json()["price_known"] is True
+    fake_ai.script = [fake_text('{"ok": true}') for _ in range(3)]
+    statuses = [(await c.post(f"{A}/settings/test")).status_code for _ in range(3)]
+    assert statuses == [200, 200, 402]
+    assert (await c.get(f"{A}/usage")).json()["month_cost_micros"] == 18_000
+
+
+async def test_retries_and_refusals_count_toward_the_budget(
+    user_client: httpx.AsyncClient, fake_ai: FakeProvider
+) -> None:
+    c = user_client
+    await _enable(c, monthly_budget_cents=1)
+    # 200,000 input tokens are 2 cents: the budget is gone, so there is no retry.
+    fake_ai.script = [fake_text("not json", input_tokens=200_000), fake_text('{"ok": true}')]
+    r = await c.post(f"{A}/settings/test")
+    assert r.status_code == 402 and len(fake_ai.calls) == 1
+    await _enable(c, monthly_budget_cents=100)
+    fake_ai.script = [AiRefused(fake_text("", input_tokens=1000, output_tokens=0))]
+    assert (await c.post(f"{A}/settings/test")).status_code == 422
+    recent = (await c.get(f"{A}/usage")).json()["recent"]
+    assert (recent[0]["status"], recent[0]["cost_micros"]) == ("refused", 100)
+
+
+async def test_your_own_phone_and_address_stay_home(
+    user_client: httpx.AsyncClient, fake_ai: FakeProvider
+) -> None:
+    c = user_client
+    r = await c.put(
+        f"{V}/profile",
+        json={"phone": "+44 7700 900123", "address": "Flat 9, 12 Example Mews, Riverton"},
+    )
+    assert r.status_code == 200, r.text
+    await _enable(c)
+    text = "Requirements: Python\nCall 07700-900123, flat 9 12 EXAMPLE MEWS Riverton."
+    posting = (
+        await c.post(f"{D}/import", json={"title": "Analyst", "company": "Contoso", "text": text})
+    ).json()
+    reply = {"score": 50, "summary": "ok", "matched": [], "gaps": [], "red_flags": []}
+    fake_ai.script = [fake_text(json.dumps(reply))]
+    r = await c.post(f"{A}/score/{posting['id']}", json={"method": "ai"})
+    assert r.status_code == 200, r.text
+    sent = fake_ai.calls[-1]["turns"][0].text
+    assert "900123" not in sent and "example mews" not in sent.lower() and "Python" in sent

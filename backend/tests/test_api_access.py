@@ -17,6 +17,7 @@ from careerline.config import Settings
 from careerline.models import AuditLog
 from careerline.tracker.models import Reminder
 from tests.conftest import TEST_PASSWORD
+from tests.test_calendar import another_day_zone, set_zone
 
 KEYS = "/api/v1/api-tokens"
 MCP = "/api/mcp"
@@ -480,3 +481,42 @@ async def test_keys_only_reach_their_own_account(
     assert (await b.get(KEYS)).json() == []
     a_key_id = (await a.get(KEYS)).json()[0]["id"]
     assert (await b.delete(f"{KEYS}/{a_key_id}")).status_code == 404
+
+
+async def test_proposals_carry_the_complete_text(
+    user_client: httpx.AsyncClient,
+    app_factory: Callable[[Settings], httpx.AsyncClient],
+    settings: Settings,
+) -> None:
+    app = (await user_client.post("/api/v1/tracker/applications", json={"title": "Analyst"})).json()
+    mc = _mcp_client(app_factory, settings)
+    note = "All good so far. " * 30 + "And I withdrew."
+    got = _data(
+        await _call(
+            mc,
+            await _key(user_client),
+            "move_application",
+            {"application_id": app["id"], "stage": "withdrawn", "note": note},
+        )
+    )
+    assert {d["label"]: d["value"] for d in got["details"]}["Note"] == note
+    conv = (await user_client.get("/api/v1/assistant/conversations")).json()[0]
+    detail = (await user_client.get(f"/api/v1/assistant/conversations/{conv['id']}")).json()
+    (action,) = [m for m in detail["messages"] if m["role"] == "action"]
+    assert action["details"] == got["details"]
+
+
+async def test_mcp_uses_your_day(
+    user_client: httpx.AsyncClient,
+    app_factory: Callable[[Settings], httpx.AsyncClient],
+    settings: Settings,
+) -> None:
+    _, today = await set_zone(another_day_zone())
+    for title, offset in (("Yesterday", -1), ("Today", 0), ("In two days", 2)):
+        await user_client.post(
+            "/api/v1/tracker/reminders",
+            json={"title": title, "due_on": (today + timedelta(days=offset)).isoformat()},
+        )
+    mc = _mcp_client(app_factory, settings)
+    due = _data(await _call(mc, await _key(user_client), "list_due", {"days": 1}))
+    assert {d["what"]: d["overdue"] for d in due} == {"Yesterday": True, "Today": False}

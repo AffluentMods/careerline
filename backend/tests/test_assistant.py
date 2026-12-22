@@ -5,18 +5,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from careerline import db as dbmod
 from careerline.ai import service as ai_service
 from careerline.ai.providers import Completion, FakeProvider, ToolCall, fake_text
-from careerline.models import AuditLog
+from careerline.ai.scoring import ScoreResult, save_score
+from careerline.assistant import chat, tools
+from careerline.assistant.models import ChatMessage, Conversation, PendingAction
+from careerline.discovery.models import JobPosting
+from careerline.models import AuditLog, User
 from careerline.tracker.models import Reminder
+from tests.test_calendar import another_day_zone, set_zone
 
 AS = "/api/v1/assistant"
 IV = "/api/v1/interview"
@@ -447,3 +454,140 @@ async def test_mock_interview(user_client: httpx.AsyncClient, fake_ai: FakeProvi
     # The model saw the whole conversation, with its own earlier JSON replies.
     last = fake_ai.calls[-1]["turns"]
     assert [t.role for t in last] == ["user", "assistant", "user", "assistant", "user"]
+
+
+# --- what a proposal shows -----------------------------------------------------------------------
+
+
+async def _propose(c: httpx.AsyncClient, fake: FakeProvider, conv: str, *items: Any) -> list[Any]:
+    fake.script = [calls(*items), fake_text("Proposed.")]
+    r = await c.post(f"{AS}/conversations/{conv}/messages", json={"text": "do it"})
+    assert r.status_code == 200, r.text
+    return [m for m in r.json()["messages"] if m["role"] == "action"]
+
+
+async def test_proposals_show_every_word(
+    user_client: httpx.AsyncClient, fake_ai: FakeProvider
+) -> None:
+    c = user_client
+    s = await _setup(c)
+    note = "Great call. " * 60 + "Also, I declined."
+    summary = "Seasoned analyst. " * 40 + "Holds a doctorate."
+    move, add, profile = await _propose(
+        c,
+        fake_ai,
+        s["conv"]["id"],
+        ("move_application", {"application_id": s["app"]["id"], "stage": "rejected", "note": note}),
+        ("add_note", {"application_id": s["app"]["id"], "text": note}),
+        ("update_profile", {"summary": summary}),
+    )
+    shown = {d["label"]: d["value"] for d in move["details"]}
+    assert shown["Note"] == note and shown["Stage"] == "Applied to Rejected"
+    assert "note" in move["text"] and "below" in move["text"]
+    assert {d["label"]: d["value"] for d in add["details"]}["Note"] == note
+    assert "below" in add["text"] and len(add["text"]) < 200
+    assert [d["value"] for d in profile["details"]] == [summary]
+    assert "below" in profile["text"] and "summary counts as a fact" in profile["text"]
+
+    # A proposal saved before details existed shows its arguments.
+    async for db in dbmod.get_db():
+        await db.execute(update(PendingAction).values(details=[]))
+        await db.commit()
+    messages = (await c.get(f"{AS}/conversations/{s['conv']['id']}")).json()["messages"]
+    old = [m for m in messages if m["role"] == "action"]
+    assert {d["label"]: d["value"] for d in old[0]["details"]} == {
+        "Stage": "rejected",
+        "Note": note,
+    }
+
+
+async def test_a_confirmed_move_uses_your_day(
+    user_client: httpx.AsyncClient, fake_ai: FakeProvider
+) -> None:
+    c = user_client
+    _, today = await set_zone(another_day_zone())
+    s = await _setup(c)
+    app = (await c.post(f"{T}/applications", json={"title": "Analyst"})).json()
+    (action,) = await _propose(
+        c,
+        fake_ai,
+        s["conv"]["id"],
+        ("move_application", {"application_id": app["id"], "stage": "applied", "note": ""}),
+    )
+    r = await c.post(f"{AS}/actions/{action['id']}", json={"confirm": True})
+    assert r.status_code == 200
+    detail = (await c.get(f"{T}/applications/{app['id']}")).json()["application"]
+    assert detail["applied_on"] == today.isoformat()
+
+
+async def test_long_histories_keep_the_last_question(user_client: httpx.AsyncClient) -> None:
+    conv_id = (await user_client.post(f"{AS}/conversations")).json()["id"]
+    roles = ["user", "assistant", "user", *["assistant", "tool"] * 40]
+    async for db in dbmod.get_db():
+        conv = await db.get(Conversation, uuid.UUID(conv_id))
+        assert conv is not None
+        for i, role in enumerate(roles):
+            db.add(
+                ChatMessage(
+                    user_id=conv.user_id,
+                    conversation_id=conv.id,
+                    seq=i + 1,
+                    role=role,
+                    text=str(i),
+                )
+            )
+        await db.flush()
+        rows = await chat.history(db, conv)
+        assert rows[0].role == "user" and rows[0].text == "2" and len(rows) == 81
+
+
+async def test_job_search_ranks_every_match(user_client: httpx.AsyncClient) -> None:
+    """The best match can be the oldest of many."""
+    async for db in dbmod.get_db():
+        uid = await db.scalar(select(User.id))
+        assert uid is not None
+        now = datetime.now(UTC)
+        for i in range(70):
+            post = JobPosting(
+                user_id=uid,
+                fingerprint=str(i),
+                title=f"Analyst {i}",
+                first_seen_at=now - timedelta(minutes=i),
+            )
+            db.add(post)
+            await db.flush()
+            score = ScoreResult(99 if i == 69 else 10, "rules", "", "", [], [], [])
+            await save_score(db, uid, post.id, score, "x")
+        args = tools.SearchJobs(
+            query="analyst",
+            min_hourly_dollars=None,
+            location=None,
+            remote_only=False,
+            include_filtered=False,
+        )
+        found = await tools.search_jobs(db, uid, args, now.date())
+        assert found[0]["title"] == "Analyst 69"
+
+
+async def test_job_search_leaves_out_jobs_that_are_gone(user_client: httpx.AsyncClient) -> None:
+    async for db in dbmod.get_db():
+        uid = await db.scalar(select(User.id))
+        assert uid is not None
+        today = datetime.now(UTC).date()
+        for title, extra in {
+            "Open": {},
+            "Fresh": {"freshness": "open", "closes_on": today},
+            "Closed": {"freshness": "closed"},
+            "Past its date": {"closes_on": today - timedelta(days=1)},
+        }.items():
+            db.add(JobPosting(user_id=uid, fingerprint=title, title=title, **extra))
+        await db.flush()
+        args = tools.SearchJobs(
+            query="",
+            min_hourly_dollars=None,
+            location=None,
+            remote_only=False,
+            include_filtered=True,
+        )
+        found = await tools.search_jobs(db, uid, args, today)
+        assert {f["title"] for f in found} == {"Open", "Fresh"}
