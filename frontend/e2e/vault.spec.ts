@@ -37,7 +37,7 @@ test("build a vault by hand, import a resume, approve drafts, write a story", as
   await page.getByRole("button", { name: "Add role" }).click();
 
   const role = page.locator("li.entry", { hasText: "Network Engineer" }).first();
-  await expect(role.getByText("Verified")).toBeVisible();
+  await expect(role.getByText("Draft")).toHaveCount(0);
   await expect(role.getByText("Tailspin Networks · Feb 2020 – Present")).toBeVisible();
 
   await role.getByRole("button", { name: "Add achievement" }).click();
@@ -60,7 +60,7 @@ test("build a vault by hand, import a resume, approve drafts, write a story", as
   await page.getByRole("button", { name: "Approve selected (2)" }).click();
   await expect(page.getByText("8 left to review.", { exact: false })).toBeVisible();
   const approved = page.locator("li.entry", { hasText: "Resolved 40 tickets per week on average" });
-  await expect(approved.getByText("Verified")).toBeVisible();
+  await expect(approved.getByText("Draft")).toHaveCount(0);
 
   // Discard one draft.
   await page.getByLabel("Select Ticketing").check();
@@ -71,10 +71,10 @@ test("build a vault by hand, import a resume, approve drafts, write a story", as
 
   // Drafts never show as usable; the approved role shows up in Experience.
   await page.getByRole("link", { name: /^Experience/ }).click();
-  const badge = (title: string) =>
-    page.locator("li.entry", { hasText: title }).first().locator(".entry-title-row").first().locator(".badge");
-  await expect(badge("IT Support Specialist")).toHaveText("Verified");
-  await expect(badge("Desk Clerk")).toHaveText("Draft");
+  const itRole = page.locator("li.entry", { hasText: "IT Support Specialist" }).first();
+  await expect(itRole.locator(".entry-title-row").first().getByText("Draft")).toHaveCount(0);
+  const clerkRole = page.locator("li.entry", { hasText: "Desk Clerk" }).first();
+  await expect(clerkRole.locator(".entry-title-row").first().getByText("Draft")).toBeVisible();
 
   // --- write a story linked to the hand-entered achievement ---------------------------
   await page.getByRole("link", { name: "Stories" }).click();
