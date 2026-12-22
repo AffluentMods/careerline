@@ -4508,3 +4508,25 @@ a.row-title:hover {
     gap: 8px;
   }
 }
+
+
+/* ---- Redesign Step 5: Materials & Document Paper Preview ---------------------- */
+.doc-thumb {
+  width: 34px;
+  height: 42px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.doc {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 28px 34px;
+  box-shadow: 0 2px 12px rgba(16, 48, 43, 0.06);
+}

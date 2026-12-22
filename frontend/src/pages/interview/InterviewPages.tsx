@@ -64,14 +64,22 @@ export function InterviewCard({ postingId, applicationId }: { postingId?: string
 
 export function InterviewHomePage() {
   const preps = usePreps();
+  const items = preps.data ?? [];
   return (
-    <div className="page">
-      <header className="page-head">
-        <h1>Interview prep</h1>
-        <p className="muted">Open a job or a tracked application and choose Prepare questions. Your preps show up here.</p>
+    <div className="page page-wide">
+      <header className="page-head-row" style={{ marginBottom: 24 }}>
+        <div>
+          <h1>Interview prep</h1>
+          <p className="muted">
+            Likely questions for your target jobs, matched to your verified STAR stories.
+          </p>
+        </div>
+        <Link className="btn btn-primary" to="/jobs/matches">
+          Prepare for a job
+        </Link>
       </header>
       {preps.isPending ? <FullPageLoader /> : null}
-      {preps.data && preps.data.length === 0 ? (
+      {preps.data && items.length === 0 ? (
         <div className="empty">
           <p>No interview prep yet. Add STAR stories to your vault first so questions can be matched to them.</p>
           <Link className="btn btn-secondary" to="/vault/stories">
@@ -79,23 +87,33 @@ export function InterviewHomePage() {
           </Link>
         </div>
       ) : null}
-      <ul className="entry-list">
-        {(preps.data ?? []).map((p) => (
-          <li key={p.id} className="entry">
-            <div className="entry-main">
-              <div className="entry-text">
-                <Link to={`/interview/${p.id}`} className="entry-title">
-                  {p.target_title}
-                  {p.target_company ? ` at ${p.target_company}` : ""}
-                </Link>
-                <p className="muted small">
-                  {p.questions.length} questions · {p.method === "ai" ? "AI" : "Template"} · {new Date(p.created_at).toLocaleDateString()}
-                </p>
-              </div>
-            </div>
-          </li>
-        ))}
-      </ul>
+      {items.length > 0 ? (
+        <section className="stack-sm">
+          <h2>Your preps</h2>
+          <ul className="rows-list">
+            {items.map((p) => {
+              const matched = p.questions.filter((q) => q.story_ids.length > 0).length;
+              return (
+                <li key={p.id} className="row-between" style={{ gap: 16 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Link to={`/interview/${p.id}`} className="row-title">
+                      {p.target_title}
+                    </Link>
+                    {p.target_company ? <div className="muted small">{p.target_company}</div> : null}
+                  </div>
+                  <span className="small">
+                    {p.questions.length} questions, {matched} matched to a story
+                  </span>
+                  <span className="muted small">{new Date(p.created_at).toLocaleDateString()}</span>
+                  <Link className="btn btn-secondary btn-sm" to={`/interview/${p.id}`}>
+                    Open
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }
