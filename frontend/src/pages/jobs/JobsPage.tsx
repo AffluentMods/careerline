@@ -374,7 +374,7 @@ function PostingsView({ view }: { view: View }) {
       <div className="split-side" ref={list}>
         <StaleNotice query={postings} />
         <div className="jobs-tools">
-          <SearchField label="Search these jobs" className="grow" value={q} onChange={setQ} />
+          <SearchField label="Search these jobs" placeholder="Search" className="grow" value={q} onChange={setQ} />
           <select aria-label="Sort jobs" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)}>
             <option value="fit">Best fit</option>
             <option value="newest">Newest</option>
