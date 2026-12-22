@@ -136,3 +136,37 @@ export const ChevronRightIcon = () => (
     <path d="m9 6 6 6-6 6" />
   </Icon>
 );
+export const ChevronDownIcon = () => (
+  <Icon>
+    <path d="m6 9 6 6 6-6" />
+  </Icon>
+);
+export const BriefcaseIcon = () => (
+  <Icon>
+    <rect x="4" y="8" width="16" height="11" rx="2" />
+    <path d="M9 8V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M4 13h16" />
+  </Icon>
+);
+export const GearIcon = () => (
+  <Icon>
+    <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
+    <circle cx="16" cy="7" r="2" />
+    <circle cx="8" cy="17" r="2" />
+  </Icon>
+);
+export const MoreIcon = () => (
+  <Icon>
+    <path d="M6 12h.01M12 12h.01M18 12h.01" strokeWidth="3" />
+  </Icon>
+);
+export const FlagIcon = () => (
+  <Icon>
+    <path d="M6 20V5h11l-2.5 4L17 13H6" />
+  </Icon>
+);
+export const MailIcon = () => (
+  <Icon>
+    <rect x="4" y="6" width="16" height="12" rx="2" />
+    <path d="m4 8 8 6 8-6" />
+  </Icon>
+);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { SearchIcon } from "./icons";
+import { CloseIcon, SearchIcon } from "./icons";
 
 interface PaletteItem {
   id: string;
@@ -15,9 +15,9 @@ const ITEMS: PaletteItem[] = [
   { id: "today", label: "Today", group: "Workspace", to: "/", keywords: "home overview dashboard" },
   { id: "jobs-matches", label: "Jobs: Matches", group: "Workspace", to: "/jobs/matches", keywords: "postings feed" },
   { id: "jobs-saved", label: "Jobs: Saved", group: "Workspace", to: "/jobs/saved" },
-  { id: "jobs-sources", label: "Jobs: Sources", group: "Workspace", to: "/jobs/sources", keywords: "feeds alerts imap workday" },
-  { id: "jobs-filters", label: "Jobs: Filters", group: "Workspace", to: "/jobs/filters", keywords: "pay remote location" },
-  { id: "jobs-employers", label: "Jobs: Employers", group: "Workspace", to: "/jobs/employers", keywords: "scoring weights" },
+  { id: "jobs-sources", label: "Search setup: Sources", group: "Workspace", to: "/jobs/sources", keywords: "feeds alerts imap workday" },
+  { id: "jobs-filters", label: "Search setup: Filters", group: "Workspace", to: "/jobs/filters", keywords: "pay remote location" },
+  { id: "jobs-employers", label: "Search setup: Employer scoring", group: "Workspace", to: "/jobs/employers", keywords: "scoring weights" },
   { id: "tracker-board", label: "Tracker: Board", group: "Workspace", to: "/tracker/board", keywords: "kanban pipeline applications" },
   { id: "tracker-list", label: "Tracker: List", group: "Workspace", to: "/tracker/list", keywords: "table applications" },
   { id: "tracker-agenda", label: "Tracker: Agenda", group: "Workspace", to: "/tracker/agenda", keywords: "reminders follow ups due" },
@@ -27,8 +27,8 @@ const ITEMS: PaletteItem[] = [
   { id: "vault-profile", label: "Career Vault: Profile", group: "Career", to: "/vault/profile", keywords: "contact summary" },
   { id: "vault-projects", label: "Career Vault: Projects", group: "Career", to: "/vault/projects" },
   { id: "vault-skills", label: "Career Vault: Skills", group: "Career", to: "/vault/skills" },
-  { id: "vault-stories", label: "Career Vault: STAR stories", group: "Career", to: "/vault/stories", keywords: "interview behavioral" },
-  { id: "vault-imports", label: "Career Vault: Import resume", group: "Career", to: "/vault/imports", keywords: "pdf docx upload" },
+  { id: "vault-stories", label: "Career Vault: Stories", group: "Career", to: "/vault/stories", keywords: "interview behavioral star" },
+  { id: "vault-imports", label: "Career Vault: Import a resume", group: "Career", to: "/vault/imports", keywords: "pdf docx upload" },
   { id: "materials", label: "Materials", group: "Career", to: "/materials", keywords: "resume cover letter export" },
   { id: "interview", label: "Interview prep", group: "Career", to: "/interview", keywords: "questions mock" },
   { id: "assistant", label: "Assistant", group: "Tools", to: "/assistant", keywords: "ai chat" },
@@ -37,7 +37,7 @@ const ITEMS: PaletteItem[] = [
   { id: "settings-security", label: "Settings: Security", group: "Settings", to: "/settings/security", keywords: "mfa totp sessions password" },
   { id: "settings-ai", label: "Settings: AI", group: "Settings", to: "/settings/ai", keywords: "claude openai ollama budget" },
   { id: "settings-notify", label: "Settings: Notifications", group: "Settings", to: "/settings/notifications", keywords: "email webhook discord" },
-  { id: "settings-data", label: "Settings: Data & backups", group: "Settings", to: "/settings/data", keywords: "export restore" },
+  { id: "settings-data", label: "Settings: Data and backups", group: "Settings", to: "/settings/data", keywords: "export restore" },
   { id: "settings-api", label: "Settings: API access", group: "Settings", to: "/settings/api", keywords: "mcp key token" },
 ];
 
@@ -61,7 +61,9 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
   }, [query]);
 
   useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
+    return () => prev?.focus();
   }, []);
 
   const safeIndex = Math.min(activeIndex, Math.max(0, matches.length - 1));
@@ -76,7 +78,13 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
       className="palette-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Quick jump"
+      aria-label="Search"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -88,17 +96,15 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
             ref={inputRef}
             type="text"
             className="palette-input"
-            placeholder="Jump to a screen, tab, or setting..."
+            placeholder="Search or jump to..."
+            aria-label="Search or jump to"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === "ArrowDown") {
+              if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActiveIndex((i) => (matches.length ? (i + 1) % matches.length : 0));
               } else if (e.key === "ArrowUp") {
@@ -110,7 +116,9 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
               }
             }}
           />
-          <kbd className="kbd">Esc</kbd>
+          <button type="button" className="icon-btn" aria-label="Close search" onClick={onClose}>
+            <CloseIcon />
+          </button>
         </div>
         <ul className="palette-list" role="listbox">
           {matches.length === 0 ? (
@@ -125,7 +133,7 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
                   onClick={() => go(item)}
                 >
                   <span>{item.label}</span>
-                  <span className="palette-group">{item.group}</span>
+                  <span className="palette-group">{idx === safeIndex ? "Press Enter to open" : item.group}</span>
                 </button>
               </li>
             ))

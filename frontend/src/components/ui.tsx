@@ -8,9 +8,15 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 
-export function Logo({ size = 28 }: { size?: number }) {
+export function Logo({ size = 28, onDark = false }: { size?: number; onDark?: boolean }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="logo-mark">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+      className={`logo-mark${onDark ? " logo-on-dark" : ""}`}
+    >
       <rect width="32" height="32" rx="8" className="logo-bg" />
       <path d="M16 6c-4.4 0-8 3.4-8 7.7C8 19.5 16 26 16 26s8-6.5 8-12.3C24 9.4 20.4 6 16 6Z" className="logo-pin" />
       <circle cx="16" cy="13.5" r="3.2" className="logo-bg" />
