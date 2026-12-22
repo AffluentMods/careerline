@@ -64,6 +64,25 @@ class ChangePasswordIn(_In):
     new_password: str = Field(max_length=256)
 
 
+class ChangeEmailIn(_In):
+    email: str = Field(max_length=320)
+    # Empty for accounts that have no password (single sign-on only).
+    password: str = Field(default="", max_length=256)
+
+    _email = field_validator("email")(normalise_email)
+
+
+class DeleteAccountIn(_In):
+    confirm_email: str = Field(max_length=320)
+
+
+class ActivityOut(BaseModel):
+    at: datetime
+    action: str
+    label: str
+    ip: str | None
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

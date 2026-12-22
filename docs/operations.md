@@ -18,6 +18,19 @@ The background worker writes them, so it must be running (the start scripts and 
 
 **The key.** Backups use `CAREERLINE_BACKUP_KEY` if you set one, otherwise a key derived from your first `CAREERLINE_ENCRYPTION_KEYS` entry. Either way, **a backup is useless without your `.env`**. Keep a copy of `.env` somewhere other than the machine (a password manager works well), and copy the backups to another disk or machine too: a backup on the same disk doesn't survive that disk failing.
 
+**If a backup fails**, the owner gets a message on every notification channel they turned on, and Settings → Data says when the last good one was made.
+
+**A second copy.** Set `CAREERLINE_BACKUP_COPY_DIR` to a folder on another disk or a mounted network share, and every backup is copied there too. The folder has to exist already, so an unmounted share is reported instead of quietly filling the wrong disk. With Docker Compose, mount it in `compose.override.yaml` and set `CAREERLINE_BACKUP_COPY_DIR=/backup-copy` in `.env`:
+
+```yaml
+services:
+  worker:
+    volumes:
+      - /mnt/nas/careerline:/backup-copy
+```
+
+The containers run as user 10001, which needs write access to that folder.
+
 **Check a backup opens:**
 
 ```powershell
@@ -176,6 +189,17 @@ docker compose up -d --build
 
 Keep server-specific Compose changes (reverse-proxy labels, extra networks) in `compose.override.yaml`, which Compose merges automatically and git ignores, so updates never conflict with them.
 
+## Forgotten password or lost two-step device
+
+CareerLine doesn't send reset emails. Whoever runs the server sets a new password from its command line:
+
+```bash
+docker compose exec app python -m careerline.auth list
+docker compose exec app python -m careerline.auth reset-password you@example.com
+```
+
+It asks for the new password, signs the account out everywhere, and adds an entry to its recent activity. If the two-step device and the recovery codes are both gone, add `--turn-off-two-step`. Without Docker, run the same `python -m careerline.auth ...` from the `backend` folder with the server's settings in place.
+
 ## Logs and the audit log
 
-The app and worker log to the console (the local runner's window, or `docker compose logs app worker`). Security events go to the `audit_log` table: sign-ins (password and single sign-on), failures, two-factor changes, password confirmations, exports and imports, backup requests, AI and notification setting changes, job sources added or removed, generated and exported documents, assistant actions you confirmed, and deletions of applications, contacts, and attachments. Every AI call (feature, model, tokens, cost, outcome) is also logged in `ai_runs`, visible in Settings → AI.
+The app and worker log to the console (the local runner's window, or `docker compose logs app worker`). Security events go to the `audit_log` table: sign-ins (password and single sign-on), failures, two-factor changes, password confirmations, exports and imports, backup requests, AI and notification setting changes, job sources added or removed, generated and exported documents, assistant actions you confirmed, and deletions of applications, contacts, and attachments. People see their own sign-in and security entries under Settings → Security. Every AI call (feature, model, tokens, cost, outcome) is also logged in `ai_runs`, visible in Settings → AI.

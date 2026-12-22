@@ -18,16 +18,19 @@ are not backed up.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
+import logging
 import os
+import shutil
 import tempfile
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, cast
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -43,6 +46,7 @@ from careerline.db import Base
 from careerline.models import User
 from careerline.security.crypto import decode_key, parse_keyring
 
+log = logging.getLogger(__name__)
 _ = model_registry  # imported for its side effect: every table is registered
 
 MAGIC = b"CAREERLINE-BACKUP1"
@@ -94,20 +98,44 @@ def _nonce(counter: int, last: bool) -> bytes:
     return counter.to_bytes(11, "big") + (b"\x01" if last else b"\x00")
 
 
+class EncryptingWriter:
+    """Encrypts what's written to it, so the plaintext never touches a disk. Call ``finish``
+    once at the end; a file without its final chunk doesn't decrypt."""
+
+    def __init__(self, dst: IO[bytes], master: bytes) -> None:
+        salt = os.urandom(SALT_BYTES)
+        self._aead = _file_key(master, salt)
+        self._dst = dst
+        self._buffer = bytearray()
+        self._counter = 0
+        dst.write(MAGIC + salt)
+
+    def _emit(self, chunk: bytes, last: bool) -> None:
+        ct = self._aead.encrypt(_nonce(self._counter, last), chunk, MAGIC)
+        self._dst.write(len(ct).to_bytes(4, "big") + ct)
+        self._counter += 1
+
+    def write(self, data: bytes) -> int:
+        self._buffer += data
+        # Keep at least one byte back: only ``finish`` knows which chunk is the last.
+        while len(self._buffer) > CHUNK:
+            self._emit(bytes(self._buffer[:CHUNK]), last=False)
+            del self._buffer[:CHUNK]
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def finish(self) -> None:
+        self._emit(bytes(self._buffer), last=True)
+        self._buffer.clear()
+
+
 def encrypt_stream(src: IO[bytes], dst: IO[bytes], master: bytes) -> None:
-    salt = os.urandom(SALT_BYTES)
-    aead = _file_key(master, salt)
-    dst.write(MAGIC + salt)
-    counter = 0
-    chunk = src.read(CHUNK)
-    while True:
-        following = src.read(CHUNK)
-        last = not following
-        ct = aead.encrypt(_nonce(counter, last), chunk, MAGIC)
-        dst.write(len(ct).to_bytes(4, "big") + ct)
-        if last:
-            return
-        chunk, counter = following, counter + 1
+    writer = EncryptingWriter(dst, master)
+    while chunk := src.read(CHUNK):
+        writer.write(chunk)
+    writer.finish()
 
 
 def decrypt_stream(src: IO[bytes], dst: IO[bytes], master: bytes | list[bytes]) -> None:
@@ -213,24 +241,65 @@ async def create_backup(
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     final = directory / f"{PREFIX}{stamp}{SUFFIX}"
     partial = final.with_name(final.name + ".partial")
-    fd, plain_name = tempfile.mkstemp(prefix="careerline-backup-", suffix=".zip")
-    plain = Path(plain_name)
     try:
-        with os.fdopen(fd, "w+b") as plain_fh:
-            with zipfile.ZipFile(plain_fh, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        with partial.open("wb") as out:
+            writer = EncryptingWriter(out, master_key(settings))
+            with zipfile.ZipFile(
+                cast("IO[bytes]", writer), "w", compression=zipfile.ZIP_DEFLATED
+            ) as zf:
                 async with sessionmaker() as db:
                     await _dump(db, zf)
-            plain_fh.seek(0)
-            with partial.open("wb") as out:
-                encrypt_stream(plain_fh, out, master_key(settings))
-                out.flush()
-                os.fsync(out.fileno())
+            writer.finish()
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(partial, final)
     finally:
-        _discard(plain, partial)
+        _discard(partial)
     prune(directory, settings.backup_keep)
+    await asyncio.to_thread(copy_backup, final, settings)
     stat = final.stat()
     return BackupFile(final.name, stat.st_size, datetime.fromtimestamp(stat.st_mtime, tz=UTC))
+
+
+COPY_STATUS = "copy-status.json"
+
+
+def copy_backup(made: Path, settings: Settings) -> str:
+    """Copy a backup to the second folder. Returns "" or what went wrong, which is also kept
+    next to the backups so the app can show it. A failed copy never fails the backup."""
+    target = settings.backup_copy_dir
+    status = made.parent / COPY_STATUS
+    if target is None:
+        status.unlink(missing_ok=True)
+        return ""
+    error = ""
+    partial = target / (made.name + ".partial")
+    try:
+        # The folder has to exist already: creating it would hide a share that isn't mounted.
+        if not target.is_dir():
+            raise FileNotFoundError
+        shutil.copyfile(made, partial)
+        os.replace(partial, target / made.name)
+        prune(target, settings.backup_keep)
+    except FileNotFoundError:
+        error = "The second backup folder isn't there. Check that it's mounted."
+    except OSError as exc:
+        error = f"The backup couldn't be copied to the second folder: {exc.strerror or 'error'}."
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+    if error:
+        log.warning("backup copy failed: %s", error)
+    status.write_text(json.dumps({"file": made.name, "error": error}), encoding="utf-8")
+    return error
+
+
+def copy_error(directory: Path) -> str:
+    """What went wrong with the last copy, or ""."""
+    try:
+        data = json.loads((directory / COPY_STATUS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(data.get("error", "")) if isinstance(data, dict) else ""
 
 
 def _discard(*paths: Path) -> None:

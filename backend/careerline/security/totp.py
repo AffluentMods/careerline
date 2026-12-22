@@ -36,7 +36,8 @@ def verify(secret: str, code: str, last_step: int | None, now: float | None = No
     A step at or before ``last_step`` is rejected so each code works only once.
     """
     code = code.strip().replace(" ", "")
-    if len(code) != DIGITS or not code.isdigit():
+    # isascii: other scripts' digits pass isdigit() but can't be compared below.
+    if len(code) != DIGITS or not (code.isascii() and code.isdigit()):
         return None
     totp = pyotp.TOTP(secret, digits=DIGITS, interval=INTERVAL)
     current = int((time.time() if now is None else now) // INTERVAL)

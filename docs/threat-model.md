@@ -35,7 +35,7 @@ Covers all eight phases of CareerLine 1.0: authentication and platform, Career V
 
 | # | Threat | Mitigation | Status |
 |---|---|---|---|
-| S1 | Password guessing / credential stuffing | argon2id (t=3, m=64 MiB, p=4). Rate limits: 30 logins / 5 min per IP and 10 / 15 min per email. 12-character minimum. Optional TOTP. | ✅ |
+| S1 | Password guessing / credential stuffing | argon2id (t=3, m=64 MiB, p=4). Rate limits: 30 logins / 5 min per IP and 10 / 15 min per email, counted one at a time per key so parallel requests can't slip past. 12-character minimum. Optional TOTP. | ✅ |
 | S2 | Account enumeration | Same error for unknown email and wrong password. Unknown emails still run a dummy argon2 verify so timing matches. *Registration does reveal taken emails, but it's closed by default.* | ✅ / accepted |
 | S3 | TOTP brute force | 5 wrong codes per pending session (then the session is destroyed), 10 per user per 15 min, and the pending session expires after 5 min. | ✅ |
 | S4 | TOTP replay | The last accepted time step is stored, and codes at or before it are rejected. | ✅ |
@@ -51,7 +51,7 @@ Covers all eight phases of CareerLine 1.0: authentication and platform, Career V
 | I2 | Error messages leak data | One generic error format. Validation errors report field locations, never submitted values. API docs are off in production. | ✅ |
 | I3 | Clickjacking, MIME sniffing, referrer leaks | `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, COOP/CORP same-origin. | ✅ |
 | I4 | Cross-user data access | Every query filters by `user_id` from the session, never from the client. Tested (one user can't revoke another's session). | ✅ (enforced again each phase) |
-| I5 | Secrets committed to git | `.gitignore` covers `.env` and `.localdata`. Only `.env.example` ships. | ✅ (gitleaks in CI: planned) |
+| I5 | Secrets committed to git | `.gitignore` covers `.env` and `.localdata`. Only `.env.example` ships. | ✅ (gitleaks scans the whole history in CI) |
 | D1 | Oversized requests | 1 MB body limit (checked from Content-Length and while streaming). | ✅ |
 | D2 | Login lockout of a real user by an attacker | Per-email limit is temporary (15 min). Accepted for a self-hosted, single-owner app. | accepted |
 | D3 | argon2 CPU exhaustion | Login rate limits. Hashing runs in a thread pool. | ✅ partial |
@@ -84,7 +84,7 @@ Covers all eight phases of CareerLine 1.0: authentication and platform, Career V
 | S10 | Open redirect after sign-in | The return path must be a same-site path (`/…`, no `//`, no backslash, limited characters); anything else becomes `/`. | ✅ |
 | S11 | A stolen session exporting everything | Export and import need the password (or a fresh single sign-on) within the last 10 minutes; 10 exports and 5 imports per hour; both audited. | ✅ |
 | T11 | Hostile import archive | Only known tables and columns; values checked against each column's type; vault data validated by the same schemas as the API; links must be http(s) (and the UI only links http(s) addresses anyway); every ID is replaced and references outside the archive are refused, so an archive can't touch other users' rows; pending assistant actions are never carried over; job sources arrive disabled; zip limits (1 GB unpacked, 200 MB per table, 50 MB per file, 100,000 members, never extracted to disk); all in one transaction. | ✅ |
-| I13 | Backups exposing data | Backups are AES-256-GCM encrypted in authenticated 1 MiB chunks (counter + final-chunk flag in the nonce) with a per-file HKDF key, so truncation, reordering, and tampering are detected. Encrypted fields stay encrypted inside. The plaintext staging zip lives only in a private temp file and is deleted afterwards. | ✅ |
+| I13 | Backups exposing data | Backups are AES-256-GCM encrypted in authenticated 1 MiB chunks (counter + final-chunk flag in the nonce) with a per-file HKDF key, so truncation, reordering, and tampering are detected. Encrypted fields stay encrypted inside. Backups are encrypted as they are written; no plaintext copy is made. Checking or restoring one uses a private temp file that is deleted afterwards. | ✅ |
 | T12 | Notification content abuse | Posting text in messages is escaped per service (Discord Markdown, Slack `<>&`), Discord `allowed_mentions` is empty, control characters are stripped, and email headers reject line breaks. | ✅ |
 | I14 | Notification secrets leaking | Webhook URLs, ntfy topics and tokens, the email address, and a person's own mail server (host, username, password, sender) are encrypted; the API returns only a masked hint for webhook URLs and never returns the mail password; a saved mail password is used only with the host and username it was saved for; delivery errors are fixed wording, never the server's reply; none of it is exported. | ✅ |
 | S16 | A person's own mail server used to reach internal hosts (SSRF) | Host names only (no URLs); resolved at each send and checked like any outbound request (no private, loopback, or link-local addresses; ports 25/465/587/2525 only) unless the person is the server owner or private targets are allowed; the connection is pinned to the checked address while TLS verifies the certificate for the name; signing in without TLS is refused. | ✅ |

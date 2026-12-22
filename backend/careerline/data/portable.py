@@ -14,6 +14,7 @@ are rewritten to match). The import runs in one transaction: all or nothing.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -160,7 +161,9 @@ async def export_user(
                         if key in SECRET_COLUMNS or col.name == "user_id":
                             continue
                         if key == FILE_COLUMN:
-                            zf.writestr(
+                            # In a thread, so a big export doesn't hold up everyone else.
+                            await asyncio.to_thread(
+                                zf.writestr,
                                 f"files/{data['id']}",
                                 cipher.decrypt_bytes(value, contexts.attachment(uid, data["id"])),
                             )
@@ -172,7 +175,8 @@ async def export_user(
                         out[col.name] = encode(value)
                     rows.append(out)
                 counts[table.name] = len(rows)
-                zf.writestr(f"tables/{table.name}.json", json.dumps(rows, ensure_ascii=False))
+                body = await asyncio.to_thread(json.dumps, rows, ensure_ascii=False)
+                await asyncio.to_thread(zf.writestr, f"tables/{table.name}.json", body)
             manifest = {
                 "format": FORMAT,
                 "version": FORMAT_VERSION,

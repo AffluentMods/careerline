@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+log = logging.getLogger(__name__)
 
 # "sandbox" matters for attachment downloads: even if a browser rendered one, it
 # would get an opaque origin with no scripts.
@@ -38,10 +42,13 @@ class SecurityHeadersMiddleware:
             return
         path: str = scope["path"]
         is_api = path.startswith("/api/")
+        started = False
         is_docs = self.docs_enabled and path.startswith(("/api/docs", "/api/openapi.json"))
 
         async def send_with_headers(message: Message) -> None:
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 h = MutableHeaders(scope=message)
                 if is_docs:
                     h["Content-Security-Policy"] = DOCS_CSP
@@ -59,7 +66,32 @@ class SecurityHeadersMiddleware:
                     h["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
             await send(message)
 
-        await self.app(scope, receive, send_with_headers)
+        try:
+            await self.app(scope, receive, send_with_headers)
+        except Exception:
+            # A bug. Answer here rather than in the server's own handler, so the error keeps
+            # these headers and the usual JSON shape.
+            if started:
+                raise
+            log.exception("unhandled error: %s %s", scope["method"], path)
+            response = JSONResponse(
+                {"error": {"code": "server_error", "message": "Something went wrong."}},
+                status_code=500,
+            )
+            await response(scope, receive, send_with_headers)
+
+
+class StaticCompressionMiddleware:
+    """Compress the web app's files. API responses are left alone: they mix secrets (like the
+    CSRF token) with text others can influence, which compression can leak."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.compressed = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        static = scope["type"] == "http" and not scope["path"].startswith("/api/")
+        await (self.compressed if static else self.app)(scope, receive, send)
 
 
 class BodySizeLimitMiddleware:

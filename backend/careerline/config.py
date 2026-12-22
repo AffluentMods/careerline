@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     import_archive_max_bytes: int = 300_000_000
     # Scheduled encrypted backups of the whole database. Off when no directory is set.
     backup_dir: Path | None = None
+    # A second folder (another disk, or a mounted network share) that gets a copy of each backup.
+    backup_copy_dir: Path | None = None
     # base64url 32-byte key. When empty, a key derived from the first encryption key is used.
     backup_key: SecretStr | None = None
     backup_interval_hours: int = 24
@@ -104,7 +106,7 @@ class Settings(BaseSettings):
     # Demo mode: fictional seed data, registration closed, nothing leaves the server.
     demo_mode: bool = False
 
-    @field_validator("static_dir", "backup_dir", mode="before")
+    @field_validator("static_dir", "backup_dir", "backup_copy_dir", mode="before")
     @classmethod
     def _empty_path(cls, v: object) -> object:
         return None if v in ("", None) else v

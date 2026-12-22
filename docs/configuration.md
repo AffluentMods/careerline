@@ -43,6 +43,7 @@ Optional: each person can also enter their own mail server (Gmail, Outlook, Fast
 |---|---|---|
 | `CAREERLINE_IMPORT_ARCHIVE_MAX_BYTES` | `300000000` | Largest export archive accepted by *Import from a CareerLine export*. |
 | `CAREERLINE_BACKUP_DIR` | *(unset)* | Folder for scheduled encrypted backups. Backups are off when unset. The local runner sets `.localdata/backups`; the Docker image sets `/backups` (the `backups` volume). |
+| `CAREERLINE_BACKUP_COPY_DIR` | *(unset)* | A second folder that gets a copy of every backup, for example a mounted network share. It must already exist. See [operations](operations.md#backups). |
 | `CAREERLINE_BACKUP_KEY` | *(unset)* | base64url 32-byte key for backups. When unset, a key derived from the first encryption key is used, so `.env` alone is enough to restore. `_FILE` works. |
 | `CAREERLINE_BACKUP_INTERVAL_HOURS` | `24` | How often the worker writes a backup. |
 | `CAREERLINE_BACKUP_KEEP` | `14` | How many backups to keep; older ones are deleted. |

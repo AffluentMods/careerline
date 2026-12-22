@@ -164,6 +164,11 @@ async def get_optional_session(
 OptionalSession = Annotated[AuthSession | None, Depends(get_optional_session)]
 
 
+def _same(a: str, b: str) -> bool:
+    # As bytes: compare_digest refuses text with non-ASCII characters.
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
 async def csrf_protect(request: Request, settings: SettingsDep, session: OptionalSession) -> None:
     """Require a matching CSRF token on every state-changing request.
 
@@ -178,9 +183,9 @@ async def csrf_protect(request: Request, settings: SettingsDep, session: Optiona
         return
     header = request.headers.get(CSRF_HEADER, "")
     cookie = request.cookies.get(settings.csrf_cookie, "")
-    ok = bool(header) and bool(cookie) and hmac.compare_digest(header, cookie)
+    ok = bool(header) and bool(cookie) and _same(header, cookie)
     if ok and session is not None:
-        ok = hmac.compare_digest(header, session.csrf_token)
+        ok = _same(header, session.csrf_token)
     if not ok:
         raise ApiError(403, "csrf_failed", "Security check failed. Reload the page and try again.")
 

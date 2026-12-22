@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from starlette.types import Scope
 
 from careerline import __version__, db
 from careerline.ai.routes import router as ai_router
@@ -32,7 +33,11 @@ from careerline.materials.routes import router as materials_router
 from careerline.net import SafeFetcher, fetcher_factory
 from careerline.notify.routes import router as notify_router
 from careerline.security.crypto import FieldCipher
-from careerline.security.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from careerline.security.middleware import (
+    BodySizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+    StaticCompressionMiddleware,
+)
 from careerline.tracker.files import UPLOAD_PATH_PATTERN
 from careerline.tracker.files import router as tracker_files_router
 from careerline.tracker.followups import router as tracker_followups_router
@@ -102,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.static_dir is not None:
         _mount_spa(app, settings.static_dir)
 
+    app.add_middleware(StaticCompressionMiddleware)
     # Added last = outermost, so headers apply even to 413 and error responses.
     app.add_middleware(
         BodySizeLimitMiddleware,
@@ -125,13 +131,23 @@ async def _seed_demo(cipher: FieldCipher) -> None:
         await session.commit()
 
 
+class _Assets(StaticFiles):
+    """Built files have a hash in their name, so a browser can keep them for good."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 def _mount_spa(app: FastAPI, static_dir: Path) -> None:
     root = static_dir.resolve()
     index_file = root / "index.html"
     if not index_file.is_file():
         raise RuntimeError(f"CAREERLINE_STATIC_DIR has no index.html: {root}")
     if (root / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=root / "assets"), name="assets")
+        app.mount("/assets", _Assets(directory=root / "assets"), name="assets")
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def spa(path: str) -> Response:

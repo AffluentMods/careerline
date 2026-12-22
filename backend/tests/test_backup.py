@@ -23,6 +23,7 @@ from careerline.data.jobs import schedule_backup
 from careerline.discovery.models import QueuedJob
 from careerline.models import AuditLog, User
 from careerline.net import SafeFetcher
+from careerline.notify.service import get_row
 from careerline.security.crypto import FieldCipher, generate_key
 from careerline.worker.runner import WorkerContext, drain
 from tests.conftest import BACKEND, TEST_PASSWORD
@@ -307,3 +308,81 @@ def test_every_table_is_backed_up_from_a_fresh_process() -> None:
     from careerline.data import portable
 
     assert set(out[1].split(",")) == set(portable.EXPORT_TABLES)
+
+
+async def _owner_with_ntfy() -> None:
+    async with db.get_sessionmaker()() as s:
+        user_id = await s.scalar(select(User.id))
+        assert user_id is not None
+        row = await get_row(s, user_id)
+        row.ntfy_enabled = True
+        await s.commit()
+
+
+async def test_backups_are_copied_to_the_second_folder(
+    user_client: httpx.AsyncClient, make_settings: Callable[..., Settings], tmp_path: Path
+) -> None:
+    first, second = tmp_path / "one", tmp_path / "two"
+    second.mkdir()
+    for stamp in ("20200101-000000", "20200102-000000"):
+        (second / f"careerline-{stamp}.clbackup").write_bytes(b"old")
+    settings = make_settings(backup_dir=str(first), backup_copy_dir=str(second), backup_keep=2)
+    made = await backup.create_backup(db.get_sessionmaker(), settings)
+    assert (second / made.name).read_bytes() == (first / made.name).read_bytes()
+    assert len(backup.list_backups(second)) == 2
+    assert backup.copy_error(first) == ""
+    with backup.opened(second / made.name, settings) as (_, manifest):
+        assert manifest["counts"]["users"] == 1
+
+
+async def test_owner_hears_about_a_failed_copy_and_a_failed_backup(
+    user_client: httpx.AsyncClient,
+    make_settings: Callable[..., Settings],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[str] = []
+
+    async def fake_deliver(_db, _row, _cipher, _settings, _fetcher, msg, channels=None):  # type: ignore[no-untyped-def]
+        sent.append(msg.lines[0])
+        return {}
+
+    monkeypatch.setattr("careerline.data.jobs.service.deliver", fake_deliver)
+    await _owner_with_ntfy()
+    settings = make_settings(backup_dir=str(tmp_path), backup_copy_dir=str(tmp_path / "gone"))
+    ctx = _ctx(settings)
+    async with db.get_sessionmaker()() as s:
+        await schedule_backup(ctx, s)
+        await s.commit()
+    await drain(ctx)
+    assert len(backup.list_backups(tmp_path)) == 1  # the backup itself is fine
+    assert "second backup folder" in sent[0]
+    assert "second backup folder" in backup.copy_error(tmp_path)
+
+    async def broken(*_: object) -> None:
+        raise backup.BackupError("The disk is full.")
+
+    monkeypatch.setattr(backup, "create_backup", broken)
+    async with db.get_sessionmaker()() as s:
+        s.add(QueuedJob(kind="backup", payload={}))
+        await s.commit()
+    await drain(ctx)
+    assert sent[1] == "The disk is full."
+
+
+async def test_backup_status_says_when_backups_are_stale(
+    app_factory: Callable[[Settings], httpx.AsyncClient],
+    make_settings: Callable[..., Settings],
+    tmp_path: Path,
+) -> None:
+    c = app_factory(make_settings(backup_dir=str(tmp_path)))
+    await c.get("/api/v1/auth/status")
+    body = {"email": "jordan@example.com", "password": TEST_PASSWORD, "display_name": "Jordan"}
+    assert (await c.post("/api/v1/auth/register", json=body)).status_code == 201
+    fresh = (await c.get("/api/v1/data/backups")).json()
+    assert fresh["stale"] is False and fresh["last_success_at"] is None
+    old = tmp_path / "careerline-20200101-000000.clbackup"
+    old.write_bytes(b"old")
+    os.utime(old, (1_577_836_800, 1_577_836_800))
+    stale = (await c.get("/api/v1/data/backups")).json()
+    assert stale["stale"] is True and stale["last_success_at"].startswith("2020-01-01")

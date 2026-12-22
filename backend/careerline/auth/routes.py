@@ -8,14 +8,19 @@ import uuid
 from datetime import timedelta
 from typing import NoReturn
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import delete, exists, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from careerline import audit
+from careerline.auth import activity
 from careerline.auth.schemas import (
+    ActivityOut,
+    ChangeEmailIn,
     ChangePasswordIn,
     CodeIn,
+    DeleteAccountIn,
     LoginIn,
     LoginOut,
     MfaSetupOut,
@@ -43,6 +48,7 @@ from careerline.auth.sessions import (
     clear_session_cookie,
     csrf_protect,
     recently_authenticated,
+    require_reauth,
     revoke_other_sessions,
     set_csrf_cookie,
     start_session,
@@ -50,7 +56,7 @@ from careerline.auth.sessions import (
 )
 from careerline.config import Settings
 from careerline.errors import ApiError
-from careerline.models import AuthSession, MfaRecoveryCode, User
+from careerline.models import AuditLog, AuthSession, MfaRecoveryCode, User
 from careerline.security import contexts, passwords, totp
 from careerline.security.crypto import FieldCipher
 from careerline.security.ratelimit import check_and_hit
@@ -69,6 +75,12 @@ async def _fail(db: AsyncSession, status: int, code: str, message: str) -> NoRet
 
 def _mfa_ctx(user_id: uuid.UUID, pending: bool = False) -> str:
     return contexts.mfa(user_id, pending)
+
+
+async def _lock_user(db: AsyncSession, user: User) -> None:
+    """Reload the user and hold the row until commit, so the same code sent twice at the same
+    moment is only accepted once."""
+    await db.refresh(user, with_for_update=True)
 
 
 async def _check_second_factor(
@@ -190,6 +202,7 @@ async def login(
         raise ApiError(403, "password_login_off", "Sign in with single sign-on on this server.")
     await check_and_hit(db, f"login:ip:{audit.client_ip(request)}", 30, timedelta(minutes=5))
     await check_and_hit(db, f"login:email:{body.email}", 10, timedelta(minutes=15))
+    await db.commit()  # count the attempt before the slow password check
 
     user = await db.scalar(select(User).where(User.email == body.email))
     ok = await passwords.verify_password(user.password_hash if user else None, body.password)
@@ -230,6 +243,10 @@ async def mfa_verify(
     user, pending = auth.user, auth.session
     await check_and_hit(db, f"mfa:user:{user.id}", 10, timedelta(minutes=15))
 
+    await db.commit()
+    await _lock_user(db, user)
+    if await db.get(AuthSession, pending.id, populate_existing=True) is None:
+        raise ApiError(401, "unauthenticated", "Your sign-in expired. Please sign in again.")
     method = await _check_second_factor(db, cipher, user, body.code)
     if method is None:
         pending.mfa_failures += 1
@@ -368,6 +385,14 @@ async def mfa_setup(
     await check_and_hit(db, f"password:user:{user.id}", 10, timedelta(minutes=15))
     if user.mfa_enabled:
         await _fail(db, 409, "mfa_already_enabled", "Two-factor authentication is already on.")
+    if user.password_hash is None:
+        await _fail(
+            db,
+            409,
+            "no_password",
+            "You sign in through single sign-on, which has its own two-step setting. To use "
+            "two-step here, set a CareerLine password first.",
+        )
     if not await passwords.verify_password(user.password_hash, body.password):
         await _fail(db, 401, "invalid_credentials", "Password is incorrect.")
     secret = totp.new_secret()
@@ -410,6 +435,7 @@ async def _confirm_password_and_code(
         await _fail(db, 409, "mfa_not_enabled", "Two-factor authentication is off.")
     if not await passwords.verify_password(user.password_hash, body.password):
         await _fail(db, 401, "invalid_credentials", "Password is incorrect.")
+    await _lock_user(db, user)
     if await _check_second_factor(db, cipher, user, body.code) is None:
         audit.record(db, request, "auth.mfa_failed", user.id)
         await _fail(db, 401, "invalid_code", "That code didn't work.")
@@ -440,3 +466,89 @@ async def regenerate_recovery_codes(
     audit.record(db, request, "auth.recovery_codes_regenerated", user.id)
     await db.commit()
     return RecoveryCodesOut(recovery_codes=codes)
+
+
+# --- account ----------------------------------------------------------------------
+
+
+@router.post("/email")
+async def change_email(
+    body: ChangeEmailIn, request: Request, db: DB, settings: SettingsDep, auth: CurrentUser
+) -> UserOut:
+    require_reauth(auth)
+    user = auth.user
+    await check_and_hit(db, f"password:user:{user.id}", 10, timedelta(minutes=15))
+    if settings.oidc_enabled and settings.oidc_link_by_email:
+        # Accounts are matched to the identity provider by email here, so claiming someone
+        # else's address would catch their first sign-in.
+        await _fail(
+            db, 409, "email_managed", "Your email comes from single sign-on. Change it there."
+        )
+    if user.password_hash and not await passwords.verify_password(
+        user.password_hash, body.password
+    ):
+        audit.record(db, request, "auth.email_change_failed", user.id)
+        await _fail(db, 401, "invalid_credentials", "Password is incorrect.")
+    if body.email == user.email:
+        await db.commit()
+        return UserOut.model_validate(user)
+    taken = ApiError(409, "email_taken", "An account with that email already exists.")
+    if await db.scalar(select(exists().where(User.email == body.email))):
+        await db.commit()
+        raise taken
+    user.email = body.email
+    await revoke_other_sessions(db, user.id, keep=auth.session)
+    audit.record(db, request, "auth.email_changed", user.id)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise taken from None
+    return UserOut.model_validate(user)
+
+
+@router.delete("/account", status_code=204)
+async def delete_account(
+    body: DeleteAccountIn,
+    request: Request,
+    response: Response,
+    db: DB,
+    settings: SettingsDep,
+    auth: CurrentUser,
+) -> None:
+    """Delete the signed-in account and everything in it. Backups keep it until they expire."""
+    require_reauth(auth)
+    user = auth.user
+    if settings.demo_mode:
+        raise ApiError(403, "demo", "The demo account can't be deleted.")
+    if body.confirm_email.strip().lower() != user.email:
+        raise ApiError(422, "email_mismatch", "That isn't this account's email address.")
+    # The same lock as registration: nobody can join while the last owner leaves.
+    await db.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": _REGISTER_LOCK_ID})
+    if user.is_owner and await db.scalar(select(exists().where(User.id != user.id))):
+        raise ApiError(
+            409,
+            "owner_has_users",
+            "You own this server and other people have accounts on it. Those accounts have to "
+            "be deleted first.",
+        )
+    await db.execute(delete(User).where(User.id == user.id))
+    audit.record(db, request, "auth.account_deleted", None)
+    await db.commit()
+    clear_session_cookie(response, settings)
+
+
+@router.get("/activity")
+async def recent_activity(
+    db: DB, auth: CurrentUser, limit: int = Query(default=50, ge=1, le=200)
+) -> list[ActivityOut]:
+    rows = await db.scalars(
+        select(AuditLog)
+        .where(AuditLog.user_id == auth.user.id, AuditLog.event.in_(activity.LABELS))
+        .order_by(AuditLog.id.desc())
+        .limit(limit)
+    )
+    return [
+        ActivityOut(at=r.created_at, action=r.event, label=activity.LABELS[r.event], ip=r.ip)
+        for r in rows
+    ]

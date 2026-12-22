@@ -115,6 +115,11 @@ class BackupStatus(BaseModel):
     last_job_status: str | None
     last_job_error: str
     last_job_at: datetime | None
+    last_success_at: datetime | None
+    # No good backup for two intervals: the worker may be down, or backups keep failing.
+    stale: bool
+    copy_directory: str
+    copy_error: str
 
 
 def _owner(auth: CurrentUser) -> None:
@@ -129,19 +134,24 @@ async def backup_status(auth: CurrentUser, db: DB, settings: SettingsDep) -> Bac
         select(QueuedJob).where(QueuedJob.kind == "backup").order_by(QueuedJob.created_at.desc())
     )
     directory = settings.backup_dir
+    files = backup.list_backups(directory) if directory else []
+    latest = files[0].created_at if files else None
+    overdue = queue.utcnow() - timedelta(hours=2 * settings.backup_interval_hours)
+    since = latest or auth.user.created_at
     return BackupStatus(
         enabled=directory is not None,
         directory=str(directory) if directory else "",
         interval_hours=settings.backup_interval_hours,
         keep=settings.backup_keep,
         key_source="CAREERLINE_BACKUP_KEY" if settings.backup_key else "CAREERLINE_ENCRYPTION_KEYS",
-        files=[
-            BackupFileOut(name=f.name, size=f.size, created_at=f.created_at)
-            for f in (backup.list_backups(directory) if directory else [])
-        ],
+        files=[BackupFileOut(name=f.name, size=f.size, created_at=f.created_at) for f in files],
         last_job_status=job.status if job else None,
         last_job_error=(job.last_error or "") if job else "",
         last_job_at=(job.finished_at or job.created_at) if job else None,
+        last_success_at=latest,
+        stale=directory is not None and since < overdue,
+        copy_directory=str(settings.backup_copy_dir or ""),
+        copy_error=backup.copy_error(directory) if directory else "",
     )
 
 
