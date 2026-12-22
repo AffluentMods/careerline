@@ -6,6 +6,11 @@ import { expect, test, type Page } from "@playwright/test";
 
 const PASSWORD = "e2e search battery staple";
 
+async function moveTo(page: Page, stage: string) {
+  await page.getByRole("button", { name: "Move stage" }).click();
+  await page.getByRole("menuitem", { name: new RegExp(stage) }).click();
+}
+
 /** Call the API as the signed-in browser (same cookies, CSRF header from the cookie). */
 async function apiPost(page: Page, path: string, data: unknown): Promise<{ id: string }> {
   const cookies = await page.context().cookies();
@@ -20,7 +25,7 @@ test("find, score, tailor, prepare, track, and measure a job search", async ({ p
   await page.getByLabel("Name").fill("Morgan Lee");
   await page.getByLabel("Email").fill("morgan@example.test");
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
-  await page.getByLabel("Confirm password").fill(PASSWORD);
+  await page.getByLabel("Password again").fill(PASSWORD);
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening), Morgan/ })).toBeVisible();
 
@@ -58,32 +63,33 @@ test("find, score, tailor, prepare, track, and measure a job search", async ({ p
   await expect(page.getByRole("heading", { name: "Reporting Analyst" })).toBeVisible();
 
   // --- score by keywords ------------------------------------------------------------------
-  await page.getByRole("button", { name: /Score again|Score by keywords|Rescore by keywords/ }).click();
+  await page.getByRole("button", { name: "Score it" }).click();
   await expect(page.getByText(/SQL/).first()).toBeVisible();
 
   // --- interview prep from the posting -------------------------------------------------------
-  await page.getByRole("button", { name: "Prepare questions" }).click();
-  await expect(page.getByRole("heading", { name: /Reporting Analyst at Northwind Traders/ })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Behavioral" })).toBeVisible();
+  await page.getByRole("button", { name: "Prepare for the interview" }).click();
+  await expect(page.getByRole("heading", { name: "Reporting Analyst, Northwind Traders" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tell me about yourself and what brings you to this role." })).toBeVisible();
   await expect(page.getByText(/Automating the weekly report/).first()).toBeVisible();
   await page.goBack();
 
   // --- tailored resume, fact-checked against the vault ----------------------------------------
   await expect(page.getByRole("heading", { name: "Reporting Analyst" })).toBeVisible();
-  await page.getByRole("button", { name: "Resume", exact: true }).click();
-  await expect(page.getByText("Cut weekly report time by 40% with SQL automation")).toBeVisible();
+  await page.getByRole("button", { name: "Write a resume" }).click();
+  await expect(page.getByRole("button", { name: "Cut weekly report time by 40% with SQL automation" })).toBeVisible();
   // Every line traces to a verified fact, so nothing is flagged and export is open.
-  await expect(page.getByText(/can't be traced to your verified facts/)).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Download" })).toHaveAttribute("href", /format=pdf/);
+  await expect(page.getByText(/^(The line is|All \d+ lines are) backed$/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Download PDF" })).toHaveAttribute("href", /format=pdf/);
   await page.goBack();
 
   // --- track it and move it along ----------------------------------------------------------------
   await page.getByRole("button", { name: "Track this job" }).click();
   await expect(page).toHaveURL(/\/tracker\/applications\//);
-  await page.getByLabel("Move Reporting Analyst to").selectOption("applied");
+  await moveTo(page, "Applied");
   await expect(page.getByText(/Moved .Reporting Analyst. to Applied/)).toBeVisible();
-  await page.getByLabel("Move Reporting Analyst to").selectOption("screening");
-  await expect(page.getByLabel("Move Reporting Analyst to")).toHaveValue("screening");
+  await moveTo(page, "Screening");
+  const progress = page.getByRole("list", { name: "Application progress" });
+  await expect(progress.locator("[aria-current=step]")).toContainText("Screening");
   await expect(page.getByText("Moved to Screening")).toBeVisible(); // stage history in the timeline
 
   // --- insights ------------------------------------------------------------------------------------
@@ -95,22 +101,22 @@ test("find, score, tailor, prepare, track, and measure a job search", async ({ p
 
   // --- export everything ----------------------------------------------------------------------------
   await page.getByRole("link", { name: "Settings" }).click();
-  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Data" }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: /^Data/ }).click();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download export" }).click();
   expect((await download).suggestedFilename()).toMatch(/^careerline-export-\d{4}-\d{2}-\d{2}\.zip$/);
 
   // --- notifications ---------------------------------------------------------------------------------
-  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Notifications" }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: /^Notifications/ }).click();
   await page.getByLabel(/^Daily digest/).check();
-  await page.getByLabel(/^ntfy push notifications/).check();
+  await page.getByLabel("Phone, through ntfy").check();
   await page.getByLabel("Topic address").fill("https://ntfy.sh/careerline-e2e-7c1f9a2b");
-  await page.getByRole("button", { name: "Save notification settings" }).click();
+  await page.getByRole("button", { name: "Save notifications" }).click();
   await expect(page.getByText("Saved.")).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("Topic address")).toHaveValue("https://ntfy.sh/careerline-e2e-7c1f9a2b");
 
   // --- the assistant needs an AI provider, and says so ----------------------------------------------
   await nav.getByRole("link", { name: /Assistant/ }).click();
-  await expect(page.getByText(/The assistant needs an AI provider/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connect an AI model to start" })).toBeVisible();
 });

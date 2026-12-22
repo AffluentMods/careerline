@@ -39,15 +39,12 @@ test("guide screenshots", async ({ page }) => {
   await shot(page, "vault");
 
   await page.goto("/jobs/sources");
-  const picker = page.getByRole("heading", { name: "Where should CareerLine look for jobs?" });
-  const add = page.getByRole("button", { name: "Add a source" });
-  await expect(picker.or(add)).toBeVisible();
-  if (await add.isVisible()) await add.click();
+  await page.getByRole("button", { name: "Add a source" }).click();
+  const picker = page.getByRole("dialog", { name: "Where should CareerLine look?" });
   await expect(picker).toBeVisible();
-  await page.getByRole("heading", { name: "Where should CareerLine look for jobs?" }).scrollIntoViewIfNeeded();
   await shot(page, "sources");
-  await page.getByRole("button", { name: /Job alert emails/ }).click();
-  await page.getByRole("heading", { name: /New source: Job alert emails/ }).scrollIntoViewIfNeeded();
+  await picker.getByRole("button", { name: "Set up" }).first().click();
+  await expect(page.getByLabel("App password")).toBeVisible();
   await shot(page, "email-alerts");
 
   await page.goto("/jobs");
@@ -73,7 +70,6 @@ test("guide screenshots", async ({ page }) => {
   const follow = page.getByRole("button", { name: "Follow up", exact: true }).first();
   await expect(follow).toBeVisible();
   await follow.click();
-  await page.getByRole("button", { name: "Draft a short note" }).click();
   await expect(page.getByLabel("Subject")).toBeVisible();
   await shot(page, "followups");
 
@@ -81,7 +77,7 @@ test("guide screenshots", async ({ page }) => {
   const prep = page.locator("main a[href^='/interview/']").first();
   await expect(prep).toBeVisible();
   await prep.click();
-  await expect(page.getByText(/question/i).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Your notes|A story that fits/ }).first()).toBeVisible();
   await shot(page, "interview");
 
   await page.goto("/");

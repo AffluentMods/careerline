@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Captures the screenshots for the in-app guide (Settings → Guide) from the demo account.
+ * Captures the screenshots for the in-app guide (Guide) from the demo account.
  * Run: npm run guide:screenshots   (writes public/guide/*.jpg; all data is fictional)
  */
 import { defineConfig } from "@playwright/test";

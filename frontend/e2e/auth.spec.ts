@@ -4,14 +4,14 @@ import { totp } from "./totp";
 
 const PASSWORD = "e2e correct horse battery";
 
-test("first run → enable MFA → sign out → sign in with TOTP", async ({ page }) => {
+test("first run, turn on two-step sign-in, sign out, sign in with a code", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveURL(/\/setup$/);
 
   await page.getByLabel("Name").fill("Test Owner");
   await page.getByLabel("Email").fill("owner@example.test");
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
-  await page.getByLabel("Confirm password").fill(PASSWORD);
+  await page.getByLabel("Password again").fill(PASSWORD);
   await page.getByRole("button", { name: "Create owner account" }).click();
 
   await expect(page).toHaveURL(/\/settings\/security/);
@@ -21,7 +21,7 @@ test("first run → enable MFA → sign out → sign in with TOTP", async ({ pag
 
   const secret = (await page.getByLabel("Setup key").textContent())!.replace(/\s/g, "");
   await expect(page.getByAltText(/QR code/)).toBeVisible();
-  await page.getByLabel("Authentication code").fill(totp(secret));
+  await page.getByLabel("Code").fill(totp(secret));
   await page.getByRole("button", { name: "Turn on" }).click();
 
   const codes = page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem");
@@ -37,8 +37,7 @@ test("first run → enable MFA → sign out → sign in with TOTP", async ({ pag
 
   await expect(page).toHaveURL(/\/login\/verify$/);
   // The current step was used to enable MFA, so use the next one (still within the window).
-  await page.getByLabel("Authentication code").fill(totp(secret, 1));
-  await page.getByRole("button", { name: "Verify" }).click();
+  await page.getByLabel("Code").fill(totp(secret, 1)); // signs in by itself at 6 digits
 
   await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening), Test/ })).toBeVisible();
 });
