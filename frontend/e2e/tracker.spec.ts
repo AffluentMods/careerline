@@ -18,21 +18,22 @@ test("track an application from Saved to Offer and compare offers", async ({ pag
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByLabel("Confirm password").fill(PASSWORD);
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByRole("heading", { name: "Hi, Casey" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening), Casey/ })).toBeVisible();
 
   // --- create an application ---------------------------------------------------------
   const nav = page.getByRole("navigation", { name: "Main" });
   await nav.getByRole("link", { name: /Tracker/ }).click();
   await expect(page).toHaveURL(/\/tracker\/board$/);
   await page.getByRole("button", { name: "Add application" }).click();
-  await page.getByLabel("Job title").fill("Network Engineer");
-  await page.getByLabel("Company (optional)").fill("Tailspin Networks");
-  await page.getByLabel("Pay from (optional)").fill("50");
-  await page.getByLabel("Pay to (optional)").fill("60");
-  await page.getByLabel("Pay is per").selectOption("hour");
-  await page.getByRole("button", { name: "Add application" }).click();
+  const addDialog = page.getByRole("dialog", { name: "Add application" });
+  await addDialog.getByLabel("Job title").fill("Network Engineer");
+  await addDialog.getByLabel("Company (optional)").fill("Tailspin Networks");
+  await addDialog.getByLabel("Pay from (optional)").fill("50");
+  await addDialog.getByLabel("Pay to (optional)").fill("60");
+  await addDialog.getByLabel("Pay is per").selectOption("hour");
+  await addDialog.getByRole("button", { name: "Add application" }).click();
   await expect(page.getByRole("heading", { name: "Network Engineer" })).toBeVisible();
-  await expect(page.getByText(/Tailspin Networks · \$50–\$60\/hr/)).toBeVisible();
+  await expect(page.getByText(/Tailspin Networks, \$50–\$60\/hr/)).toBeVisible();
 
   // --- move to Applied and accept the follow-up offer ----------------------------------
   await page.getByLabel("Move Network Engineer to").selectOption("applied");
@@ -71,7 +72,7 @@ test("track an application from Saved to Offer and compare offers", async ({ pag
 
   // --- the reminder shows up on Overview ---------------------------------------------------
   await nav.getByRole("link", { name: "Today" }).click();
-  const dueSoon = page.getByRole("region", { name: "Due soon" });
+  const dueSoon = page.getByRole("region", { name: "This week" });
   await expect(dueSoon.getByText("Follow up: Network Engineer")).toBeVisible();
   await expect(dueSoon.getByText("Follow up on referral: Sam Example")).toBeVisible();
 
@@ -85,11 +86,12 @@ test("track an application from Saved to Offer and compare offers", async ({ pag
   await expect(page.getByText(/\$110,000\/yr · \$52\.88\/hr/)).toBeVisible();
 
   // --- a second offer, then compare -------------------------------------------------------
-  await page.getByRole("link", { name: "← Tracker" }).click();
+  await page.getByRole("link", { name: "Back to tracker" }).click();
   await page.getByRole("button", { name: "Add application" }).click();
-  await page.getByLabel("Job title").fill("Security Analyst");
-  await page.getByLabel("Stage").selectOption("offer");
-  await page.getByRole("button", { name: "Add application" }).click();
+  const addDialog2 = page.getByRole("dialog", { name: "Add application" });
+  await addDialog2.getByLabel("Job title").fill("Security Analyst");
+  await addDialog2.getByLabel("Stage").selectOption("offer");
+  await addDialog2.getByRole("button", { name: "Add application" }).click();
   await expect(page.getByRole("heading", { name: "Security Analyst" })).toBeVisible();
   await page.getByLabel("Base pay").fill("52");
   await page.getByLabel("Per", { exact: true }).selectOption("hour");

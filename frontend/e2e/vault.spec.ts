@@ -22,7 +22,7 @@ test("build a vault by hand, import a resume, approve drafts, write a story", as
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByLabel("Confirm password").fill(PASSWORD);
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByRole("heading", { name: "Hi, Riley" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening), Riley/ })).toBeVisible();
 
   // --- add a role and an achievement by hand ------------------------------------------
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Career Vault/ }).click();

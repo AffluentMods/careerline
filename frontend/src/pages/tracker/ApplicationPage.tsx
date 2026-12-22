@@ -79,6 +79,37 @@ export function ApplicationPage() {
   return <ApplicationView detail={detail.data} />;
 }
 
+const PATH_STAGES = ["saved", "applied", "screening", "interviewing", "offer", "decision"] as const;
+
+function StagePath({ stage, changedAt }: { stage: string; changedAt: string }) {
+  const closed = stage === "accepted" || stage === "rejected" || stage === "withdrawn";
+  const curIdx = closed ? 5 : Math.max(0, PATH_STAGES.indexOf(stage as (typeof PATH_STAGES)[number]));
+  const labelFor = (s: (typeof PATH_STAGES)[number]) =>
+    s === "decision"
+      ? closed
+        ? stage.charAt(0).toUpperCase() + stage.slice(1)
+        : "Decision"
+      : s.charAt(0).toUpperCase() + s.slice(1);
+
+  return (
+    <ol className="stage-path" aria-label="Application progress">
+      {PATH_STAGES.map((s, i) => {
+        const done = i < curIdx;
+        const current = i === curIdx;
+        return (
+          <li key={s} className={`stage-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}>
+            <span className="stage-dot" aria-hidden="true" />
+            <span className="stage-label">{labelFor(s)}</span>
+            {current ? (
+              <span className="muted small">since {formatDate(changedAt.slice(0, 10))}</span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function ApplicationView({ detail }: { detail: ApplicationDetail }) {
   const app = detail.application;
   const m = useTrackerMutations();
@@ -87,26 +118,60 @@ function ApplicationView({ detail }: { detail: ApplicationDetail }) {
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const pay = formatPay(app);
+  const nextReminder = detail.reminders.find((r) => !r.done_at) ?? null;
 
   return (
     <div className="page page-wide">
-      <Link to="/tracker/board" className="small">
-        ← Tracker
-      </Link>
-      <header className="app-head">
-        <div className="page-head">
+      <div style={{ marginBottom: 8 }}>
+        <Link to="/tracker/board" className="small">
+          Back to tracker
+        </Link>
+      </div>
+      <header className="page-head-row" style={{ marginBottom: 18 }}>
+        <div>
           <h1>{app.title}</h1>
-          <p className="muted">{[app.company, app.location, pay].filter(Boolean).join(" · ")}</p>
+          <p className="muted">
+            {[
+              app.company,
+              app.location,
+              app.work_mode ? app.work_mode : "",
+              pay,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </p>
         </div>
         <div className="row">
           <MoveMenu app={app} onMove={(s) => void move(app, s)} />
         </div>
       </header>
+
+      <StagePath stage={app.stage} changedAt={app.stage_changed_at} />
+
       {followUp ? <FollowUpOffer app={followUp} onClose={clearFollowUp} /> : null}
       {error ? <Notice>{error}</Notice> : null}
 
-      <div className="app-grid">
-        <div className="stack">
+      <div className="today-grid" style={{ marginTop: 24 }}>
+        <div className="today-main">
+          {nextReminder ? (
+            <section className="next-box row-between" aria-label="Next step" style={{ gap: 16 }}>
+              <div>
+                <div className="next-eyebrow">Next step</div>
+                <div className="row-title">{nextReminder.title}</div>
+                <p className="small">
+                  {formatDue({ due_on: nextReminder.due_on, due_time: nextReminder.due_time }, localToday())}
+                </p>
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => m.updateReminder.mutate({ id: nextReminder.id, body: { done: true } })}
+              >
+                Mark done
+              </Button>
+            </section>
+          ) : null}
+
           <Card
             title="Details"
             actions={

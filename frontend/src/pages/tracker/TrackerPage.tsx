@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useMemo, useState } from "react";
-import { Link, NavLink, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Button, Field, FullPageLoader, Notice, SelectField } from "../../components/ui";
+import { Link, NavLink, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { PlusIcon } from "../../components/icons";
+import { Button, Field, FullPageLoader, Notice, SelectField, SlideDrawer } from "../../components/ui";
 import { errorMessage } from "../../lib/api";
+import { useFollowUps } from "../../lib/followups";
 import {
+  CLOSED_STAGES,
   formatDate,
   formatDue,
   formatPay,
@@ -11,6 +14,8 @@ import {
   STAGE_LABEL,
   STAGES,
   useApplications,
+  useContacts,
+  useOffers,
   useTrackerMutations,
   useTrackerSummary,
   type ApplicationSummary,
@@ -32,79 +37,142 @@ const TABS = [
 
 export function TrackerPage() {
   const { tab } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [addManual, setAddManual] = useState(false);
+  const [showClosed, setShowClosed] = useState(false);
+
   const summary = useTrackerSummary(localToday());
-  if (!tab) return <Navigate to="/tracker/board" replace />;
-  if (!TABS.some((t) => t.slug === tab)) return <Navigate to="/tracker/board" replace />;
+  const apps = useApplications();
+  const contacts = useContacts();
+  const offers = useOffers();
+  const followUps = useFollowUps();
+  const m = useTrackerMutations();
+  const navigate = useNavigate();
+
+  if (!tab || !TABS.some((t) => t.slug === tab)) return <Navigate to="/tracker/board" replace />;
+
+  const addOpen = addManual || searchParams.get("add") === "1";
+  const closeAdd = () => {
+    setAddManual(false);
+    if (searchParams.has("add")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("add");
+      setSearchParams(next, { replace: true });
+    }
+  };
+
   const due = (summary.data?.overdue ?? 0) + (summary.data?.due_today ?? 0);
+  const openTotal = summary.data?.open_total ?? 0;
+  const closedCount = (apps.data ?? []).filter((a) => CLOSED_STAGES.includes(a.stage)).length;
+  const quietCount = followUps.data?.length ?? 0;
+
+  let subtitle = "Every application from Saved to a decision, with what you sent and who you talked to.";
+  if (tab === "board" || tab === "list") {
+    const parts = [`${openTotal} active application${openTotal === 1 ? "" : "s"}`];
+    if (due > 0) parts.push(`${due} item${due === 1 ? "" : "s"} due today`);
+    subtitle = `${parts.join(". ")}.`;
+  } else if (tab === "agenda") {
+    const parts: string[] = [];
+    if (due > 0) parts.push(`${due} due today`);
+    if (quietCount > 0) parts.push(`${quietCount} application${quietCount === 1 ? " has" : "s have"} gone quiet`);
+    if (parts.length) subtitle = `${parts.join(", and ")}.`;
+  }
+
+  const countFor = (slug: string): number | undefined => {
+    if (slug === "agenda" && due) return due;
+    if (slug === "contacts" && contacts.data?.length) return contacts.data.length;
+    if (slug === "offers" && offers.data?.length) return offers.data.length;
+    return undefined;
+  };
 
   return (
-    <div className="page page-wide">
-      <header className="page-head">
-        <h1>Tracker</h1>
-        <p className="muted">Every application from Saved to a decision, with what you sent and who you talked to.</p>
-      </header>
-      <nav className="tabs" aria-label="Tracker sections">
-        {TABS.map((t) => (
-          <NavLink key={t.slug} to={`/tracker/${t.slug}`} className="tab">
-            {t.label}
-            {t.slug === "agenda" && due ? (
-              <span className="tab-count" title={`${due} due today or overdue`}>
-                {due}
-              </span>
+    <div className="jobs-page-shell">
+      <div className="jobs-page-top">
+        <header className="page-head-row" style={{ marginBottom: 14 }}>
+          <div>
+            <h1>Tracker</h1>
+            <p className="muted">{subtitle}</p>
+          </div>
+          <div className="row">
+            {tab === "board" && closedCount > 0 ? (
+              <Button variant="secondary" onClick={() => setShowClosed((v) => !v)}>
+                {showClosed ? `Hide ${closedCount} closed` : `Show ${closedCount} closed`}
+              </Button>
             ) : null}
-          </NavLink>
-        ))}
-      </nav>
-      {tab === "board" || tab === "list" ? <Applications view={tab} /> : null}
-      {tab === "agenda" ? <AgendaTab /> : null}
-      {tab === "contacts" ? <ContactsTab /> : null}
-      {tab === "offers" ? <OffersTab /> : null}
+            {tab === "board" || tab === "list" ? (
+              <Button variant="primary" onClick={() => setAddManual(true)}>
+                <PlusIcon />
+                Add application
+              </Button>
+            ) : null}
+          </div>
+        </header>
+
+        <nav className="tabs" aria-label="Tracker sections" style={{ borderBottom: "none" }}>
+          {TABS.map((t) => {
+            const n = countFor(t.slug);
+            return (
+              <NavLink key={t.slug} to={`/tracker/${t.slug}`} className="tab">
+                {t.label}
+                {n ? <span className="tab-count">{n}</span> : null}
+              </NavLink>
+            );
+          })}
+        </nav>
+      </div>
+
+      {tab === "board" ? (
+        <Applications view="board" showClosed={showClosed} />
+      ) : tab === "list" ? (
+        <div className="page page-wide">
+          <Applications view="list" showClosed={showClosed} />
+        </div>
+      ) : (
+        <div className="page page-wide">
+          {tab === "agenda" ? <AgendaTab /> : null}
+          {tab === "contacts" ? <ContactsTab /> : null}
+          {tab === "offers" ? <OffersTab /> : null}
+        </div>
+      )}
+
+      <SlideDrawer
+        open={addOpen}
+        title="Add application"
+        subtitle="Track a job you're considering or have already applied to."
+        onClose={closeAdd}
+      >
+        <ApplicationForm
+          withStage
+          submitLabel="Add application"
+          onCancel={closeAdd}
+          onSubmit={async (body) => {
+            const created = await m.createApplication.mutateAsync(body);
+            closeAdd();
+            navigate(`/tracker/applications/${created.id}`);
+          }}
+        />
+      </SlideDrawer>
     </div>
   );
 }
 
-function Applications({ view }: { view: "board" | "list" }) {
+function Applications({ view, showClosed }: { view: "board" | "list"; showClosed: boolean }) {
   const apps = useApplications();
-  const m = useTrackerMutations();
-  const navigate = useNavigate();
-  const [adding, setAdding] = useState(false);
 
   if (apps.isPending) return <FullPageLoader />;
-  if (apps.isError) return <Notice>{errorMessage(apps.error)}</Notice>;
+  if (apps.isError) return <div className="page"><Notice>{errorMessage(apps.error)}</Notice></div>;
 
-  return (
-    <section className="stack" aria-label="Applications">
-      <div className="row-between tab-toolbar">
-        <p className="muted small">
-          {apps.data.length} application{apps.data.length === 1 ? "" : "s"}
-        </p>
-        {!adding ? <Button onClick={() => setAdding(true)}>Add application</Button> : null}
-      </div>
-      {adding ? (
-        <div className="card">
-          <h2>New application</h2>
-          <ApplicationForm
-            withStage
-            submitLabel="Add application"
-            onCancel={() => setAdding(false)}
-            onSubmit={async (body) => {
-              const created = await m.createApplication.mutateAsync(body);
-              navigate(`/tracker/applications/${created.id}`);
-            }}
-          />
-        </div>
-      ) : null}
-      {apps.data.length === 0 && !adding ? (
+  if (apps.data.length === 0) {
+    return (
+      <div className="page">
         <div className="empty">
           <p>Nothing tracked yet. Add the first job you&apos;re considering, even if you haven&apos;t applied.</p>
         </div>
-      ) : view === "board" ? (
-        <Board apps={apps.data} />
-      ) : (
-        <ListView apps={apps.data} />
-      )}
-    </section>
-  );
+      </div>
+    );
+  }
+
+  return view === "board" ? <Board apps={apps.data} showClosed={showClosed} /> : <ListView apps={apps.data} />;
 }
 
 type SortKey = "company" | "title" | "stage" | "applied_on" | "last_activity_at" | "next_due";
@@ -190,7 +258,9 @@ function ListView({ apps }: { apps: ApplicationSummary[] }) {
             {rows.map((a) => (
               <tr key={a.id}>
                 <td data-label="Job">
-                  <Link to={`/tracker/applications/${a.id}`}>{a.title}</Link>
+                  <Link to={`/tracker/applications/${a.id}`} className="row-title">
+                    {a.title}
+                  </Link>
                   {formatPay(a) ? <span className="muted small"> · {formatPay(a)}</span> : null}
                 </td>
                 <td data-label="Company">{a.company}</td>

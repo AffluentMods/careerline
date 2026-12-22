@@ -40,7 +40,7 @@ test("first run → enable MFA → sign out → sign in with TOTP", async ({ pag
   await page.getByLabel("Authentication code").fill(totp(secret, 1));
   await page.getByRole("button", { name: "Verify" }).click();
 
-  await expect(page.getByRole("heading", { name: "Hi, Test" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening), Test/ })).toBeVisible();
 });
 
 test("API responses carry security headers", async ({ request }) => {
