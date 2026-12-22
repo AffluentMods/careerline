@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Actions and base images are pinned to exact versions, so something has to move them forward.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    groups: { images: { patterns: ["*"] } }

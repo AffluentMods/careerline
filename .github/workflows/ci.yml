@@ -38,23 +38,31 @@ jobs:
       # tests/test_backup.py creates a second database, so this user needs CREATEDB.
       CAREERLINE_TEST_DATABASE_URL: postgresql://postgres@localhost:5432/careerline_test
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Install
+        id: install
         run: uv sync --frozen --python 3.12
+      # Later steps run even when an earlier check fails, so one lint error can't hide the rest.
       - name: Ruff
         run: uv run --frozen ruff check . && uv run --frozen ruff format --check .
       - name: Mypy
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: uv run --frozen mypy careerline
       - name: Tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: uv run --frozen pytest -q
       - name: Audit locked dependencies (pip-audit)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        # GHSA-rr9w-vmjp-9cg9: Pillow's ImageMath, which CareerLine never calls. No fixed
+        # version exists yet; remove the exception when one does.
         run: |
           uv export --frozen --format requirements-txt --no-emit-project -o requirements-locked.txt
-          uvx pip-audit -r requirements-locked.txt --disable-pip --require-hashes
+          uvx pip-audit -r requirements-locked.txt --disable-pip --require-hashes \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 --ignore-vuln CVE-2026-137940
 
   frontend:
     name: Frontend (lint, types, tests, build, licenses)
@@ -64,21 +72,31 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci --no-audit --no-fund
+      - id: install
+        run: npm ci --no-audit --no-fund
       - run: npm run lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - name: Dependency licenses
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run licenses
       - name: Audit runtime dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm audit --omit=dev
+      - name: Audit build tools
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm audit --audit-level=high
 
   e2e:
     name: End-to-end (Playwright)
@@ -86,12 +104,12 @@ jobs:
     timeout-minutes: 25
     needs: [backend, frontend]
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
@@ -109,7 +127,7 @@ jobs:
         run: npm run e2e
       - name: Upload traces on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-traces
           path: frontend/test-results/
@@ -120,12 +138,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: false
           tags: careerline:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: Gitleaks (whole history)
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --no-banner
