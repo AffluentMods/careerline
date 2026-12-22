@@ -5,7 +5,7 @@ CareerLine can let your own AI agent work in your account: Claude Code, Claude D
 By default it works the same way as the built-in assistant, with the same guarantees:
 
 - **Facts it adds are drafts.** Anything an agent adds to your Career Vault (roles, achievements, skills, STAR stories) arrives unverified, marked **From API**. Drafts are never used for resumes, cover letters, or fit scores until you verify them. An agent can't put words in your mouth.
-- **Changes wait for you.** Reminders, stage moves, notes, saving or tracking a job, and profile edits become proposals in the **Assistant** page, under "Proposed by API key …". Nothing happens until you press Confirm.
+- **Changes wait for you.** Reminders, stage moves, notes, saving or tracking a job, and profile edits become proposals in the **Assistant** page. Nothing happens until you say yes to each one.
 - **Nothing leaves the server, and nothing is deleted.** There are no tools that send email or messages, delete or overwrite records, or change settings.
 
 A key with **full access** drops those safety nets (see [Full access](#full-access)).
@@ -16,19 +16,20 @@ A key with **full access** drops those safety nets (see [Full access](#full-acce
 2. Name the key after the agent or device that will use it ("Claude on my laptop").
 3. Choose what it may do:
 
-   | Permission | Lets the agent |
+   | Level | Lets the agent |
    |---|---|
-   | **Read** | See your profile (not contact details), vault entries and stories, jobs and filters, applications and agenda, and the status of its own proposals. |
-   | **Add drafts** | Add vault entries and STAR stories as unverified drafts, and add a job from a link or pasted text. |
-   | **Propose changes** | Propose reminders, stage moves, notes, saving or tracking a job, and profile changes (name, headline, location, summary). |
+   | **Read only** | See your profile (not contact details), vault entries and stories, jobs and filters, applications and agenda, and the status of its own proposals. |
+   | **Suggest changes** | Everything in Read only, plus add vault entries and STAR stories as unverified drafts, add a job from a link or pasted text, and propose reminders, stage moves, notes, saving or tracking a job, and profile changes (name, headline, location, summary). |
    | **Full access** | Everything, with no confirmations. See below. |
+
+   Suggest changes covers the **Read**, **Add drafts**, and **Propose changes** permissions in the tool list below. A key made earlier with another mix keeps it, shown on its row, until you pick a level.
 
 4. Pick when it expires (7 days to 1 year, or never), then **Create key**. You'll be asked for your password, as with exports.
 5. Copy the key. **It's shown only once**; CareerLine stores only a SHA-256 fingerprint.
 
-**Change access** on a key's row changes what an existing key may do (after your password). The key itself stays the same, so apps already using it keep working; restart the AI app so it picks up the new tool list.
+**Change access** in the menu on a key's row changes what an existing key may do (after your password). The key itself stays the same, so apps already using it keep working; restart the AI app so it picks up the new tool list.
 
-Revoke a key any time from the same page; it stops working at once. Proposals it already made stay in the Assistant for you to decide.
+Revoke a key any time from the same menu; it stops working at once. Proposals it already made stay in the Assistant for you to decide.
 
 ## Full access
 

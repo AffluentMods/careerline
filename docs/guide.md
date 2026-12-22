@@ -1,20 +1,20 @@
 # User guide
 
-A tour of CareerLine in the order you'd normally use it. Everything here works without an AI provider except where it says **(AI)**. Inside the app, **Guide** in the sidebar has the same walkthrough with screenshots, and **Today** (the home page) shows what needs you: setup steps you haven't finished, your best new matches, applications to follow up on, and what's due this week.
+A tour of CareerLine in the order you'd normally use it. Everything here works without an AI provider except where it says **(AI)**. Inside the app, **Guide** in the sidebar has the same walkthrough with pictures, one step at a time. **Today** (the home page) puts the one thing to do first at the top, then what's due this week, your pipeline, your best new matches, and any setup you haven't finished.
 
 ## 1. Build your Career Vault
 
-Open **Career Vault**. Add your roles, then the responsibilities and achievements under each one, plus projects, certifications, education, skills, and links. Add a metric to an achievement when you have one ("18% fewer late deliveries").
+Open **Career Vault**. It's one page: the list on the left jumps to each section. Add your roles, then the responsibilities and achievements under each one, plus projects, certifications, education, skills, and links. Add a metric to an achievement when you have one ("18% fewer late deliveries").
 
-Only **verified** facts are ever used to score jobs or write materials. Facts you type are verified when you save them; imported facts start as drafts. A fact under a draft role isn't usable until the role is verified too. The sidebar shows how many drafts are waiting.
+Only **verified** facts are ever used to score jobs or write materials. Facts you type are verified when you save them; imported facts start as drafts. A fact under a draft role isn't usable until the role is verified too. The sidebar shows how many drafts are waiting, and the vault asks about each one in a plain sentence: **Yes, verify**, **Edit**, or **Delete**.
 
-**Import a resume** (PDF or Word, up to 5 MB) to get started faster. CareerLine creates drafts only; review them next to the extracted text and approve what's right.
+**Import a resume** (PDF or Word, up to 5 MB, drop it on the page or choose it) to get started faster. CareerLine creates drafts only; review them next to the extracted text and approve what's right.
 
 **Stories:** write STAR stories (situation, task, action, result) and link each to the facts it's based on. Interview prep matches questions to these.
 
 ## 2. Find jobs
 
-Open **Jobs** → **Sources** and add where to look. The add-source screen groups them and shows how to set each one up:
+Open **Jobs**, then **Search setup**. It has three tabs: **Sources**, **Filters**, and **Employer scoring**. On **Sources**, choose **Add a source**; the list is grouped and searchable, and shows how to set each one up:
 
 | Source | What you need |
 |---|---|
@@ -44,22 +44,22 @@ Alert emails in a layout CareerLine doesn't recognize are skipped and counted, a
 
 The mailbox is opened read-only over TLS: nothing is marked read, moved, or deleted, and only messages from those sites' alert senders from the last week are read. Each job's link is cleaned of tracking codes. Alert emails only carry a title, company, and location, so paste the full description into a job (or open it from another source) for a better fit score.
 
-**Filters** (Jobs → Filters) decide what's a match: places and a radius, remote/hybrid/on-site, minimum and target pay (hourly; yearly pay is divided by 2,080), shifts, clearance, words to require or exclude, and companies to prefer or hide. Postings that fail a filter go to **Filtered** with the reason; nothing is deleted.
+**Filters** (Jobs, Search setup, Filters) decide what's a match: places and a radius, remote/hybrid/on-site, minimum and target pay (hourly; yearly pay is divided by 2,080), shifts, clearance, words to require or exclude, and companies to prefer or hide. Postings that fail a filter go to **Filtered out** with the reason; nothing is deleted.
 
 **Add a job** you found elsewhere: paste a link (read once, if the site allows it) or paste the text.
 
-**Is it still open?** CareerLine re-checks the jobs you care about: saved and tracked jobs once a day, and new jobs that score at or above your match threshold (Settings → Notifications) every three days. A job is marked closed when its page is gone, redirects to a general careers page, or says so ("no longer accepting applications" and similar). Closed jobs move to **Jobs → Closed** with the reason. Nothing is deleted: if the job is in your tracker, its application gets a note so you can decide what to do. Sites whose robots.txt forbids automated visits (LinkedIn, Indeed, GovernmentJobs...) are never fetched; those jobs show "Not checked" and when a source or alert email last listed them. The closed-page phrases live in `backend/careerline/discovery/closed_markers.json`, so new ones can be added without code changes.
+**Is it still open?** CareerLine re-checks the jobs you care about: saved and tracked jobs once a day, and new jobs that score at or above your match threshold (Settings → Notifications) every three days. A job is marked closed when its page is gone, redirects to a general careers page, or says so ("no longer accepting applications" and similar). Closed jobs move to the **Closed** tab in Jobs with the reason. Nothing is deleted: if the job is in your tracker, its application gets a note so you can decide what to do. Sites whose robots.txt forbids automated visits (LinkedIn, Indeed, GovernmentJobs...) are never fetched; those jobs show "Not checked" and when a source or alert email last listed them. The closed-page phrases live in `backend/careerline/discovery/closed_markers.json`, so new ones can be added without code changes.
 
 ## 3. Score and decide
 
-Each posting gets a **fit score** from 0 to 100 with what matches, the gaps, and red flags such as "pay a fee to start" or text that tries to give instructions to an AI.
+Each posting gets a **fit score** from 0 to 100, labeled Strong (80 and up), Possible (60 to 79), or Weak, with what matches, the gaps, and red flags such as "pay a fee to start" or text that tries to give instructions to an AI.
 
 - **By keywords** works offline and is always available.
 - **(AI)** With a provider set up in Settings → AI (Claude, an OpenAI-compatible API, or a local Ollama), new matches are scored by the model. The model sees only your verified facts and the posting, which is marked as untrusted data. Settings → AI shows each call's tokens and estimated cost and enforces your monthly budget. An option (on by default) removes email addresses, phone numbers, and street addresses before text goes to a hosted provider.
 
 Scores are redone automatically when your vault changes.
 
-The score you see is the fit score plus a few points for what you've said matters (Jobs → **Employers**), and each job's page shows how it adds up:
+The score you see is the fit score plus a few points for what you've said matters (Jobs, Search setup, **Employer scoring**), and each job's page shows how it adds up:
 
 - **Employer type**: public (city, county, state, federal, schools, transit, ports; +10 by default), regulated (hospitals, utilities, banks and credit unions, aerospace; +6), big tech (+2), private (0), and staffing agencies, shown as "Contract via agency" (−10). The type comes from your own employer list first, then a built-in list (`employers.json`), then words in the company name ("County", "Credit Union", "Staffing"), then the posting text ("on behalf of our client"). Your list starts from your preferred companies; add, change, or remove entries, and use **Check a company** to see why a name gets its type.
 - **Job details** found in the posting: contract or temporary (−5), a stretch when it asks for 5 or more years (−3), "or equivalent experience" (+3), and an eligible list (government hiring from a ranked list; 0, shown as a label).
@@ -68,29 +68,29 @@ Change any weight from −30 to +30. Saving re-applies them to every job at once
 
 ## 4. Tailor materials
 
-On a posting (or a tracked application), choose **Resume** or **Cover letter**, or **(AI)** the "with AI" versions. Every line cites the vault facts it came from; open a line to see them. A line is **flagged** when it cites no verified fact, or contains a number that isn't in the facts it cites. Edit it, approve it as true, or remove it: export stays locked until nothing is flagged.
+**Get ready to apply** on a posting, and **For this job** on a tracked application, list the resume, cover letter, and interview prep with the state of each. Choose **Write** to start one, or **(AI)** the "with AI" version from its menu. Every line cites the vault facts it came from; click a line in the preview to see them, edit it, or remove it. A line is **flagged** when it cites no verified fact, or contains a number that isn't in the facts it cites. Edit it, approve it as true, or remove it: export stays locked until nothing is flagged.
 
-**(AI) Second opinion.** Documents written with AI get a second, independent pass that reads the draft like a recruiter skimming it: vague lines, filler, and missing keywords. It rewrites only the lines that clearly get better, and a rewrite is applied only if it passes the same fact check (a rewrite that adds a number your facts don't have is thrown away and listed as rejected). It also lists what the job asks for that your facts support but the draft doesn't show, and the real gaps that it won't fake. Run it again, or on a document built without AI, with **Get a second opinion**.
+**(AI) Second opinion.** Documents written with AI get a second, independent pass that reads the draft like a recruiter skimming it: vague lines, filler, and missing keywords. It rewrites only the lines that clearly get better, and a rewrite is applied only if it passes the same fact check (a rewrite that adds a number your facts don't have is thrown away and listed as rejected). It also lists what the job asks for that your facts support but the draft doesn't show, and the real gaps that it won't fake. Use **Get** beside **Second opinion** on any document written for a job, and **Again** to repeat it.
 
-**Applicant tracking check.** Screening software doesn't look at the page; it pulls the text out of the file. **Check the PDF** (or Word file) does the same and shows: whether your name and every contact detail come through as text, garbled characters, whether the sections read in order, page count, and **keyword match**: which of the posting's skills and terms the file covers, which are in your vault but not on this page (worth adding), and which aren't in your facts at all (gaps; don't add them unless they're true). **Show what the software reads** shows the extracted text.
+**Screening software check.** Screening software doesn't look at the page; it pulls the text out of the file. **Run** does the same with the PDF (or the Word file) and shows: whether your name and every contact detail come through as text, garbled characters, whether the sections read in order, page count, and **keyword match**: which of the posting's skills and terms the file covers, which are in your vault but not on this page (worth adding), and which aren't in your facts at all (gaps; don't add them unless they're true). **What the software reads** shows the extracted text.
 
-Compare a tailored resume with your master resume, then **Download** a PDF or Word file, or **Attach** it to the application's timeline.
+**Compare with master** shows a tailored resume next to your master resume. **Download PDF** is at the top; the menu beside it has the Word file and saves either one to the application's timeline.
 
 ## 5. Track applications
 
-**Track this job** creates an application with a copy of the posting. Move it through Saved → Applied → Screening → Interviewing → Offer (and Accepted, Rejected, or Withdrawn). Each stage change is recorded on the timeline; add notes, what you sent, interviews, and calls, with files. Contacts, referrals, reminders, and the Agenda tab keep follow-ups from slipping. **Offers** compares offers side by side.
+**Track this job** creates an application with a copy of the posting. Move it through Saved → Applied → Screening → Interviewing → Offer (and Accepted, Rejected, or Withdrawn). Drag the card on the board, or use its menu. Each stage change is recorded on the timeline; add notes, what you sent, interviews, and calls, with files. Contacts, referrals, reminders, and the Agenda tab keep follow-ups from slipping. **Offers** compares offers side by side.
 
-**Follow-ups.** An open application (Applied, Screening, or Interviewing) with no news for 10 days shows up under **Gone quiet** on the Agenda tab and on Today. **Follow up** drafts a short, polite note: greeting your recruiter or hiring-manager contact by name if you've added one, mentioning the role and when you applied, asking about the timeline. **(AI)** "Write it with AI" can work in one relevant point, but only from the resume and cover letter linked to that application (what the employer already has); a number that isn't in them is flagged. CareerLine never sends email: **Open in email** opens the draft in your own email app, and **Mark as sent** records it on the timeline. It suggests at most two follow-ups per application.
+**Follow-ups.** An open application (Applied, Screening, or Interviewing) with no news for 10 days shows up under **Gone quiet** on the Agenda tab and on Today. **Follow up** drafts a short, polite note: greeting your recruiter or hiring-manager contact by name if you've added one, mentioning the role and when you applied, asking about the timeline. **(AI)** "Write it with AI" can work in one relevant point, but only from the resume and cover letter linked to that application (what the employer already has); a number that isn't in them is flagged. CareerLine never sends email: **Open in email** opens the draft in your own email app, and **I sent it** records it on the timeline. It suggests at most two follow-ups per application.
 
 ## 6. Prepare for interviews
 
-On a posting or application, **Prepare questions** lists likely behavioral, technical, situational, and company questions, each matched to your stories, with space for notes. **(AI)** "Prepare with AI" tailors the questions to the posting, and **Start practice** runs a mock interview: one question at a time, feedback on each answer (strengths, what to improve, a 1–5 rating).
+On a posting or application, **Prepare questions** lists likely behavioral, technical, situational, and company questions, each matched to your stories, with space for notes. **(AI)** "Prepare with AI" tailors the questions to the posting, and **Practice interview** runs a mock interview: one question at a time, feedback on each answer (strengths, what to improve, a rating from 1 to 5).
 
 ## 7. Ask the assistant (AI)
 
-**Assistant** answers questions about your search using your data: "What should I follow up on this week?", "Which saved jobs fit me best?" It can look things up on its own. Anything that would change your data (add a reminder, move an application, add a note, save or track a job) appears as a **proposed change** with **Confirm** and **Reject**; nothing changes until you confirm. It never sends email or messages.
+**Assistant** answers questions about your search using your data: "What should I follow up on this week?", "Which saved jobs fit me best?" It can look things up on its own. Anything that would change your data (add a reminder, move an application, add a note, save or track a job) is asked first in plain words, with a button that says what it does (like **Add reminder**) and **No thanks**; nothing changes until you say yes. It never sends email or messages.
 
-**Use your own AI agent instead (or as well).** In **Settings → API access**, create a key and connect Claude, ChatGPT, or another MCP client. Ask it to fill in your vault from your resume, add jobs, or plan your follow-ups. Facts it adds show up in the Career Vault as drafts marked **From API** for you to verify, and its proposed changes wait under "Proposed by API key …" on the Assistant page. This works without setting up an AI provider in CareerLine. See [API access](api-access.md).
+**Use your own AI agent instead (or as well).** In **Settings → API access**, create a key and connect Claude, ChatGPT, or another MCP client. Ask it to fill in your vault from your resume, add jobs, or plan your follow-ups. Facts it adds show up in the Career Vault as drafts marked **From API** for you to verify, and its proposed changes wait on the Assistant page. This works without setting up an AI provider in CareerLine. See [API access](api-access.md).
 
 ## 8. See what's working
 
@@ -99,10 +99,10 @@ On a posting or application, **Prepare questions** lists likely behavioral, tech
 - how many applications you sent and what share got an answer (any reply, including a rejection),
 - the funnel from Applied to Accepted and the share that moved on at each step,
 - response rate and typical response time by source (where you found the job),
-- applications per week and how long employers took to answer,
+- applications per week,
 - applications that have gone quiet for 30 days.
 
-Each chart has a **Show table** button.
+The applications per week chart has a **Show table** button.
 
 ## 9. Stay informed
 

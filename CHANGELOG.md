@@ -9,7 +9,17 @@ All notable changes to this project are documented here. The format follows [Kee
 - A new source left with its default name ("Workday career site (Boeing, MultiCare...)", "Greenhouse job board"...) is named after the company you enter.
 
 ### Changed
-- Full interface redesign across all screens: deep forest-green sidebar with 3-group navigation, bottom account menu (Theme + Sign out), mobile 5-tab bottom bar + More sheet, redesigned Today two-column dashboard, flush Jobs split view with weak-match grouping and slide-over Add job / Search setup drawers, Tracker board with overflow stage menus and closed toggle, horizontal application progress path, Career Vault left section index with inline draft verification banner, clean Materials table and Interview prep rows, two-column Assistant setup, split Auth proof layout, and global search across jobs, applications, reminders, contacts, and screens in the command palette.
+- **A redesigned interface on every screen, in light, dark, and phone layouts.** Each page opens with one sentence on where things stand and one main action, and forms open in a side drawer. Addresses and bookmarks keep working. What moved:
+  - **Today** puts one thing to do first at the top, then this week, your pipeline, and new matches.
+  - **Jobs**: Sources, Filters, and Employers are now under **Search setup**. Weak matches are grouped at the bottom of the list and can be dismissed together. "Why it fits" sets what the job asks for beside your proof.
+  - **Tracker**: cards move by dragging or from their menu, which works with the keyboard and touch. Closed applications are folded away until you ask for them. An application shows its stages with dates, the next step, the timeline, and everything else under "For this job".
+  - **Career Vault** is one page with an index. Drafts are asked about in plain sentences, and a resume can be dropped on the import page.
+  - **Materials**: click a line on the page to see the facts behind it, then edit or remove it. The checks sit together under "Before you send it".
+  - **Interview prep** shows the questions beside the story that fits each one. A prep can now be deleted.
+  - **Insights** leads with a sentence about your real numbers. **Guide** shows one step at a time.
+  - **Settings** has a section list. API keys are created with one of three levels: Read only, Suggest changes, or Full access. Existing keys with another mix keep it.
+- Search (Ctrl+K) also finds jobs, applications, reminders, and contacts.
+- Dates and pay read the same everywhere ("Thursday, 1:30 PM", "$46 to $54 an hour").
 - The Workday source says what it can see: a Workday sitemap lists the employer's 100 newest jobs, so it catches new postings as they appear, not every opening.
 
 ## [1.4.0] - 2026-12-03
