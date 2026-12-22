@@ -99,10 +99,10 @@ On a posting or application, **Prepare questions** lists likely behavioral, tech
 - how many applications you sent and what share got an answer (any reply, including a rejection),
 - the funnel from Applied to Accepted and the share that moved on at each step,
 - response rate and typical response time by source (where you found the job),
-- applications per week,
+- applications per week and how long employers took to answer,
 - applications that have gone quiet for 30 days.
 
-The applications per week chart has a **Show table** button.
+Each chart has a **Show table** button.
 
 ## 9. Stay informed
 
