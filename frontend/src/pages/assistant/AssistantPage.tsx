@@ -29,16 +29,42 @@ export function AssistantPage() {
 
   return (
     <div className="page page-wide">
-      <header className="page-head">
+      <header className="page-head" style={{ marginBottom: 24 }}>
         <h1>Assistant</h1>
         <p className="muted">
-          Ask about your search. It reads your CareerLine data; anything that would change it waits for your OK, and it never
-          sends messages for you.
+          It reads your search and suggests changes. Nothing changes until you confirm.
         </p>
       </header>
-      {!aiOn ? (
+      {!aiOn && visible.length === 0 ? (
+        <div className="assistant-empty-grid">
+          <div className="stack">
+            <h2 style={{ fontSize: 23 }}>Connect an AI model to start</h2>
+            <p className="muted">
+              The assistant needs an AI provider. Use your own Claude or OpenAI key, or a local model through Ollama.
+              Everything else in CareerLine works without it.
+            </p>
+            <div>
+              <Link className="btn btn-primary" to="/settings/ai">
+                Choose a model
+              </Link>
+            </div>
+          </div>
+          <div>
+            <h2>What you can ask</h2>
+            <ul className="rows-list" style={{ marginTop: 8 }}>
+              {SUGGESTIONS.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+            <p className="muted small" style={{ marginTop: 14 }}>
+              It never sends messages for you.
+            </p>
+          </div>
+        </div>
+      ) : null}
+      {!aiOn && visible.length > 0 ? (
         <Notice tone="info">
-          The assistant needs an AI provider. <Link to="/settings/ai">Turn one on in Settings → AI</Link>.
+          The assistant needs an AI provider. <Link to="/settings/ai">Turn one on in Settings &rarr; AI</Link>.
         </Notice>
       ) : null}
       {aiOn || visible.length ? (

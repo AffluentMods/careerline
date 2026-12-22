@@ -156,7 +156,7 @@ describe("insights page", () => {
     wrap(<InsightsPage />);
     expect(await screen.findByText("60%")).toBeInTheDocument();
     expect(screen.getByText("14 days")).toBeInTheDocument();
-    expect(screen.getByText(/1 application has had no answer/)).toBeInTheDocument();
+    expect(screen.getByText(/1 application has waited over 30 days/)).toBeInTheDocument();
     expect(screen.getByLabelText("Offer: 1, 50% of previous")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Applications per week, last 12 weeks" })).toBeInTheDocument();
     // Untrusted source names are text, never markup.

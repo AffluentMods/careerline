@@ -4530,3 +4530,152 @@ a.row-title:hover {
   padding: 28px 34px;
   box-shadow: 0 2px 12px rgba(16, 48, 43, 0.06);
 }
+
+
+/* ---- Redesign Step 6: Assistant, Insights, Split Auth ------------------------- */
+.assistant-empty-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 56px;
+  max-width: 1040px;
+  margin-top: 12px;
+}
+
+/* Insights cleaner typographic KPI strip */
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0;
+  border-top: none;
+  padding: 6px 0 18px;
+}
+.kpi {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  padding: 4px 20px 4px 0;
+  margin-right: 20px;
+  box-shadow: none;
+}
+.kpi:last-child {
+  border-right: none;
+  margin-right: 0;
+}
+.kpi-value {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+/* Split Auth (44% forest-green proof panel / 56% clean form) */
+.auth-split {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 44% 56%;
+  background: var(--bg);
+}
+.auth-proof {
+  background: var(--side);
+  color: #ecf3f0;
+  padding: 42px 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.auth-proof-headline {
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: #ffffff;
+  margin-bottom: 32px;
+}
+.auth-proof-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.auth-proof-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  padding: 16px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 14.5px;
+  color: rgba(236, 243, 240, 0.92);
+}
+.auth-proof-item:last-child {
+  border-bottom: none;
+}
+.auth-proof-line {
+  height: 2px;
+  background: var(--side-accent);
+  position: relative;
+}
+.auth-proof-line::before,
+.auth-proof-line::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--side-accent);
+  transform: translateY(-50%);
+}
+.auth-proof-line::before {
+  left: -2px;
+}
+.auth-proof-line::after {
+  right: -2px;
+}
+.auth-proof-foot {
+  font-size: 13.5px;
+  color: rgba(236, 243, 240, 0.65);
+}
+.auth-form-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 42px 32px;
+}
+.auth-form-box {
+  width: 100%;
+  max-width: 400px;
+}
+.auth-form-box h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.auth-mobile-brand {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 17px;
+  margin-bottom: 24px;
+}
+
+@media (max-width: 860px) {
+  .assistant-empty-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .auth-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .auth-proof {
+    display: none;
+  }
+  .auth-mobile-brand {
+    display: flex;
+  }
+  .kpi {
+    border-right: none;
+    margin-right: 0;
+    padding: 8px 0;
+  }
+}

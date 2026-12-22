@@ -78,10 +78,17 @@ function Dashboard({ data }: { data: Insights }) {
         />
       </section>
       {t.quiet ? (
-        <Notice tone="info">
-          {t.quiet} application{t.quiet === 1 ? " has" : "s have"} had no answer for {data.quiet_days}+ days.{" "}
-          <Link to="/tracker/board">Follow up or close {t.quiet === 1 ? "it" : "them"}</Link>.
-        </Notice>
+        <section className="next-box row-between" style={{ gap: 16 }}>
+          <div>
+            <h2>
+              {t.quiet} application{t.quiet === 1 ? " has" : "s have"} waited over {data.quiet_days} days
+            </h2>
+            <p>Follow up, or close {t.quiet === 1 ? "it" : "them"} so your pipeline stays accurate.</p>
+          </div>
+          <Link className="btn btn-primary" to="/tracker/agenda">
+            Follow up
+          </Link>
+        </section>
       ) : null}
       <div className="insights-grid">
         <ChartCard
